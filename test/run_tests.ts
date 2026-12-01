@@ -9590,55 +9590,84 @@ export async function runComprehensiveTests() {
           assert.strictEqual(hdrs['Authorization'], undefined, `NyStore request ${url} must use X-API-Key, not Bearer`);
 
           if (url === 'https://nystoreofficial.shop/api/v1/me') {
-            return new Response(JSON.stringify({ id: 42, username: 'masterxero', balance: '18.2500', currency: 'USDT' }), { status: 200 });
+            return new Response(JSON.stringify({ chat_id: 42, first_name: 'masterxero', wallet_balance: 18.25 }), { status: 200 });
           }
           if (url === 'https://nystoreofficial.shop/api/v1/products') {
             return new Response(JSON.stringify({
-              products: [
-                { id: 'ny_sku_design_1', name: 'C21 Design Pro License', price: '3.0000', stock: 15 },
+              services: [
+                {
+                  service_id: 'ny_sku_design_1',
+                  name: 'C21 Design Pro License',
+                  price: 3,
+                  stock: 15,
+                  delivery_checker_enabled: true,
+                  delivery_proof_enabled: true,
+                },
               ],
             }), { status: 200 });
           }
+          if (url === 'https://nystoreofficial.shop/api/v1/quote' && init?.method === 'POST') {
+            const qBody = JSON.parse(String(init?.body || '{}'));
+            assert.strictEqual(qBody.service_id, 'ny_sku_design_1', 'NyStore POST /api/v1/quote must send service_id');
+            const qQty = Number(qBody.quantity || 1);
+            return new Response(JSON.stringify({
+              success: true,
+              quote: {
+                service_id: 'ny_sku_design_1',
+                quantity: qQty,
+                unit_price: 3,
+                total: 3 * qQty,
+                currency: 'USD',
+              },
+            }), { status: 200 });
+          }
           if (url === 'https://nystoreofficial.shop/api/v1/order' && init?.method === 'POST') {
+            const ordBody = JSON.parse(String(init?.body || '{}'));
+            assert.strictEqual(ordBody.service_id, 'ny_sku_design_1', 'NyStore POST /api/v1/order must send service_id');
             nystorePurchaseCount++;
             if (nystorePurchaseCount === 1) {
               return new Response(JSON.stringify({
                 success: true,
-                status: 'completed',
-                order_ref: 'ny_ord_1001',
-                delivered_items: ['NY-CREDENTIAL-KEY-1'],
+                order_id: 'ny_ord_1001',
+                order_status: 'success',
+                products: ['NY-CREDENTIAL-KEY-1'],
                 proof_files: [{ filename: 'activation.png', url: 'https://proof.cdn.local/activation_1001.png' }],
               }), { status: 200 });
             }
-            // Second order returns async in_progress -> reconciled by webhook!
+            // Second order returns async pending -> reconciled by webhook!
             return new Response(JSON.stringify({
               success: true,
-              status: 'in_progress',
-              order_ref: 'ny_ord_webhook_2002',
+              order_id: 'ny_ord_webhook_2002',
+              order_status: 'pending',
+              products: [],
             }), { status: 200 });
           }
           if (url === 'https://nystoreofficial.shop/api/v1/order/ny_ord_rec_1' && init?.method === 'GET') {
             return new Response(JSON.stringify({
-              status: 'completed',
-              id: 'ny_ord_rec_1',
-              delivered_items: ['NY-REC-KEY'],
-              proof_files: ['https://proof.cdn.local/rec_proof.pdf'],
+              success: true,
+              order: {
+                order_id: 'ny_ord_rec_1',
+                order_status: 'success',
+                delivered_products: ['NY-REC-KEY'],
+                proof_files: ['https://proof.cdn.local/rec_proof.pdf'],
+              },
             }), { status: 200 });
           }
           if (url === 'https://nystoreofficial.shop/api/v1/orders' && init?.method === 'GET') {
             return new Response(JSON.stringify({
+              success: true,
               orders: [
                 {
-                  id: 'ny_ord_list_9',
+                  order_id: 'ny_ord_list_9',
                   idempotency_key: 'idem_ny_list_9',
-                  status: 'completed',
-                  delivered_items: ['NY-LIST-REC-KEY'],
+                  order_status: 'success',
+                  delivered_products: ['NY-LIST-REC-KEY'],
                 },
               ],
             }), { status: 200 });
           }
           if (url === 'https://nystoreofficial.shop/api/v1/stats' && init?.method === 'GET') {
-            return new Response(JSON.stringify({ total_orders: 12, total_spent: '54.00' }), { status: 200 });
+            return new Response(JSON.stringify({ success: true, order_count: 12, quantity_sold: 12, revenue: 54 }), { status: 200 });
           }
           return new Response(JSON.stringify({ error: 'Not Found' }), { status: 404 });
         }
@@ -9646,7 +9675,7 @@ export async function runComprehensiveTests() {
         return new Response(JSON.stringify({ success: false, error_code: 'OUT_OF_STOCK', message: 'Primary depleted' }), { status: 400 });
       });
 
-      // 1) Balance (GET /api/v1/me), Catalog Sync (GET /api/v1/products), Catalog-Derived Quote (no /quote 404)
+      // 1) Balance (GET /api/v1/me), Catalog Sync (GET /api/v1/products services[]/service_id), Quote (POST /api/v1/quote)
       const bal = await supplierService.checkSupplierBalanceViaDriver('nystore');
       assert.strictEqual(bal.ok, true);
       assert.strictEqual(bal.balanceUsdt, '18.2500');
@@ -9657,10 +9686,9 @@ export async function runComprehensiveTests() {
 
       const quote = await supplierService.quoteProductViaDriver('nystore', 'ny_sku_design_1', 2);
       assert.strictEqual(quote.ok, true);
-      assert.strictEqual(quote.source, 'LIVE_CATALOG');
+      assert.strictEqual(quote.source, 'LIVE_QUOTE_API');
       assert.strictEqual(quote.unitCostUsdt, '3.0000');
       assert.strictEqual(quote.totalCostUsdt, '6.0000');
-      assert.ok(!calledNyStoreUrls.some(u => u.includes('/quote')), 'NyStore quote must derive from /api/v1/products without hitting non-existent /quote');
 
       // Direct order recovery via GET /api/v1/order/{id} and list recovery via GET /api/v1/orders
       const recById = await supplierService.lookupOrderReadOnly({ supplierId: 'nystore', supplierOrderRef: 'ny_ord_rec_1' });

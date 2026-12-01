@@ -250,6 +250,9 @@ function extractDriverDeliveredItems(data: any): string[] {
   const keys = [
     'delivered_items',
     'deliveredItems',
+    'delivered_products',
+    'deliveredProducts',
+    'products',
     'items',
     'credentials',
     'accounts',
@@ -735,8 +738,8 @@ export abstract class BaseExternalResellerDriver implements ISupplierDriver {
   }
 
   protected normalizeRawProduct(p: any): SupplierRawProduct {
-    const id = p?.id ?? p?.product_id ?? p?.sku ?? p?.code ?? '';
-    const name = String(p?.name ?? p?.title ?? p?.product_name ?? 'Unnamed Product').trim();
+    const id = p?.id ?? p?.service_id ?? p?.serviceId ?? p?.product_id ?? p?.sku ?? p?.code ?? '';
+    const name = String(p?.name ?? p?.title ?? p?.product_name ?? p?.service_name ?? 'Unnamed Product').trim();
     const description = String(p?.description ?? p?.details ?? '');
     const cost =
       p?.your_cost ??
@@ -958,23 +961,29 @@ export abstract class BaseExternalResellerDriver implements ISupplierDriver {
 
       const rawArr: any[] = Array.isArray(data)
         ? data
-        : Array.isArray(data.products)
-          ? data.products
-          : Array.isArray(data.data)
-            ? data.data
-            : Array.isArray(data.data?.products)
-              ? data.data.products
-              : Array.isArray(data.data?.items)
-                ? data.data.items
-                : Array.isArray(data.result?.products)
-                  ? data.result.products
-                  : Array.isArray(data.result?.items)
-                    ? data.result.items
-                    : Array.isArray(data.catalog)
-                      ? data.catalog
-                      : Array.isArray(data.items)
-                        ? data.items
-                        : [];
+        : Array.isArray(data.services)
+          ? data.services
+          : Array.isArray(data.products)
+            ? data.products
+            : Array.isArray(data.data)
+              ? data.data
+              : Array.isArray(data.data?.services)
+                ? data.data.services
+                : Array.isArray(data.data?.products)
+                  ? data.data.products
+                  : Array.isArray(data.data?.items)
+                    ? data.data.items
+                    : Array.isArray(data.result?.services)
+                      ? data.result.services
+                      : Array.isArray(data.result?.products)
+                        ? data.result.products
+                        : Array.isArray(data.result?.items)
+                          ? data.result.items
+                          : Array.isArray(data.catalog)
+                            ? data.catalog
+                            : Array.isArray(data.items)
+                              ? data.items
+                              : [];
 
       const products = rawArr
         .map(p => this.normalizeRawProduct(p))
@@ -2008,8 +2017,9 @@ export class NyStoreDriver extends BaseExternalResellerDriver {
   }
 
   /**
-   * NyStore official API does not expose a separate /quote endpoint.
-   * Derive quotes directly from GET /api/v1/products (LIVE_CATALOG).
+   * NyStore official quote contract:
+   * - POST /api/v1/quote with { service_id, quantity } -> { success: true, quote: { unit_price, total, currency } }
+   * - Falls back to GET /api/v1/products (LIVE_CATALOG) for stock/price verification.
    */
   public override async quote(
     ctx: DriverContext,
@@ -2031,6 +2041,67 @@ export class NyStoreDriver extends BaseExternalResellerDriver {
         error: readiness.reason,
         integrated: true,
       };
+    }
+
+    const apiCtx = this.withApiV1Base(ctx);
+    try {
+      const qRes = await this.doFetch(
+        apiCtx,
+        '/quote',
+        {
+          method: 'POST',
+          headers: this.buildHeaders(apiCtx),
+          body: JSON.stringify({ service_id: pid, product_id: pid, quantity: qty }),
+        },
+        8000
+      );
+      if (qRes.ok) {
+        const rawText = await qRes.text();
+        let data: any = null;
+        try {
+          data = rawText ? JSON.parse(rawText) : null;
+        } catch {
+          data = null;
+        }
+        if (data && typeof data === 'object' && data.success !== false) {
+          const rec = (data.quote && typeof data.quote === 'object') ? data.quote : unwrapEnvelope(data);
+          const unitRaw = rec.unit_price ?? rec.unit_cost ?? rec.your_cost ?? rec.price_usdt ?? rec.price;
+          const totalRaw = rec.total ?? rec.total_cost ?? rec.total_price;
+          const hasUnit = unitRaw !== undefined && unitRaw !== null && String(unitRaw).trim() !== '';
+          const hasTotal = totalRaw !== undefined && totalRaw !== null && String(totalRaw).trim() !== '';
+          if (hasUnit || hasTotal) {
+            const unitDec = hasUnit
+              ? parseSafeDecimal(unitRaw, 0)
+              : parseSafeDecimal(totalRaw, 0).div(qty);
+            const totalDec = hasTotal ? parseSafeDecimal(totalRaw, 0) : unitDec.times(qty);
+            const stockNum = rec.available_stock ?? rec.stock ?? rec.stock_quantity;
+            const parsedStock = stockNum !== undefined ? Number(stockNum) : undefined;
+            const isUnlimited = Boolean(rec.is_unlimited || (parsedStock !== undefined && parsedStock > 1000));
+            const inStock =
+              rec.in_stock !== undefined
+                ? Boolean(rec.in_stock)
+                : rec.available !== undefined
+                  ? Boolean(rec.available)
+                  : isUnlimited || parsedStock === undefined || parsedStock >= qty;
+            return {
+              ok: true,
+              supplierProductId: pid,
+              quantity: qty,
+              unitCostUsdt: unitDec.toFixed(4),
+              totalCostUsdt: totalDec.toFixed(4),
+              currency: String(rec.currency || 'USDT'),
+              inStock,
+              availableStock: parsedStock !== undefined && Number.isFinite(parsedStock) ? parsedStock : undefined,
+              isUnlimited,
+              latencyMs: Date.now() - started,
+              source: 'LIVE_QUOTE_API',
+              integrated: true,
+            };
+          }
+        }
+      }
+    } catch {
+      // Fallback cleanly to catalogSync if POST /api/v1/quote is not used or unreachable
     }
 
     const cat = await this.catalogSync(ctx);
@@ -2083,7 +2154,11 @@ export class NyStoreDriver extends BaseExternalResellerDriver {
   }
 
   public override async purchase(ctx: DriverContext, payload: SupplierOrderPayload): Promise<SupplierOrderResponse> {
-    return await super.purchase(this.withApiV1Base(ctx), payload);
+    const nystorePayload: SupplierOrderPayload & { service_id: string | number } = {
+      ...payload,
+      service_id: payload.product_id,
+    };
+    return await super.purchase(this.withApiV1Base(ctx), nystorePayload);
   }
 
   public override async orderRecovery(
@@ -2169,6 +2244,29 @@ export class NyStoreDriver extends BaseExternalResellerDriver {
             message: err?.message || 'NyStore GET /api/v1/order/{id} network error/timeout',
           };
         }
+      }
+    }
+
+    // 1b. Official receipt recovery via GET /api/v1/order/recover with Idempotency-Key header
+    if (cleanKey && cleanKey !== '__diag_nonexistent_probe__') {
+      try {
+        const recRes = await this.doFetch(
+          apiCtx,
+          '/order/recover',
+          { method: 'GET', headers: this.buildHeaders(apiCtx, { 'Idempotency-Key': cleanKey }) },
+          10000
+        );
+        if (recRes.ok) {
+          const recData = await recRes.json().catch(() => null);
+          if (recData && typeof recData === 'object' && !Array.isArray(recData) && recData.success !== false) {
+            const parsedRec = this.parseLookupJsonPayload(recData, recRes.status, 'GET_ORDERS_BY_KEY', params);
+            if (parsedRec.found) {
+              return parsedRec;
+            }
+          }
+        }
+      } catch {
+        // Proceed to GET /api/v1/orders list scan
       }
     }
 
@@ -2293,6 +2391,28 @@ export class NyStoreDriver extends BaseExternalResellerDriver {
     const sigRaw = String(params.signatureHeader || '').trim();
     if (!sigRaw) return false;
 
+    // Support official NyStore-Signature format: "t=<unix_seconds>,v1=<hex>" (signs "${t}.${rawBody}")
+    if (sigRaw.includes('t=') && sigRaw.includes('v1=')) {
+      const parts: Record<string, string> = {};
+      for (const segment of sigRaw.split(',')) {
+        const idx = segment.indexOf('=');
+        if (idx > 0) {
+          parts[segment.slice(0, idx).trim()] = segment.slice(idx + 1).trim();
+        }
+      }
+      if (parts.t && parts.v1) {
+        const expectedV1 = crypto
+          .createHmac('sha256', secret)
+          .update(`${parts.t}.${params.rawBody}`, 'utf8')
+          .digest('hex');
+        const sigBuf = Buffer.from(parts.v1.toLowerCase(), 'utf8');
+        const expBuf = Buffer.from(expectedV1.toLowerCase(), 'utf8');
+        if (sigBuf.length === expBuf.length && crypto.timingSafeEqual(sigBuf, expBuf)) {
+          return true;
+        }
+      }
+    }
+
     const sigHex = sigRaw.toLowerCase().startsWith('sha256=') ? sigRaw.slice(7).trim() : sigRaw;
     const expectedHex = crypto.createHmac('sha256', secret).update(params.rawBody, 'utf8').digest('hex');
 
@@ -2311,13 +2431,26 @@ export class NyStoreDriver extends BaseExternalResellerDriver {
     message?: string;
   } {
     const rec = unwrapEnvelope(payload || {});
-    const eventStr = String(rec?.event ?? payload?.event ?? '').trim().toLowerCase();
-    const rawStatusRaw = rec?.status ?? payload?.status ?? eventStr;
+    const eventStr = String(rec?.event ?? payload?.event ?? payload?.type ?? rec?.type ?? '').trim().toLowerCase();
+    const rawStatusRaw =
+      rec?.status ??
+      rec?.order_status ??
+      payload?.status ??
+      payload?.order_status ??
+      eventStr;
     const rawStatus = typeof rawStatusRaw === 'string'
       ? rawStatusRaw.replace(/^order\./, '').trim().toLowerCase()
       : '';
 
-    const orderRef = extractDriverOrderRef(rec, payload);
+    const orderRef =
+      rec?.order_id ??
+      rec?.orderId ??
+      rec?.order_ref ??
+      payload?.data?.order_id ??
+      payload?.order_id ??
+      payload?.order_ref ??
+      extractDriverOrderRef(rec, payload);
+    const cleanOrderRef = orderRef !== undefined && orderRef !== null && String(orderRef).trim() ? String(orderRef).trim() : undefined;
     const idempotencyKey =
       rec?.idempotency_key || rec?.idempotencyKey || payload?.idempotency_key || payload?.idempotencyKey;
     const proofFiles = extractDriverProofFiles(payload);
@@ -2332,7 +2465,7 @@ export class NyStoreDriver extends BaseExternalResellerDriver {
     ) {
       return {
         status: 'failed',
-        orderRef,
+        orderRef: cleanOrderRef,
         idempotencyKey,
         deliveredItems: [],
         proofFiles,
@@ -2344,7 +2477,7 @@ export class NyStoreDriver extends BaseExternalResellerDriver {
     if (PENDING_INVITE_SET.has(rawStatus)) {
       return {
         status: 'pending_invite',
-        orderRef,
+        orderRef: cleanOrderRef,
         idempotencyKey,
         deliveredItems,
         proofFiles,
@@ -2355,7 +2488,7 @@ export class NyStoreDriver extends BaseExternalResellerDriver {
     if (IN_PROGRESS_SET.has(rawStatus)) {
       return {
         status: 'pending',
-        orderRef,
+        orderRef: cleanOrderRef,
         idempotencyKey,
         deliveredItems: [],
         proofFiles,
@@ -2366,7 +2499,7 @@ export class NyStoreDriver extends BaseExternalResellerDriver {
     if (DELIVERED_STATUS_SET.has(rawStatus) || deliveredItems.length > 0) {
       return {
         status: 'completed',
-        orderRef,
+        orderRef: cleanOrderRef,
         idempotencyKey,
         deliveredItems,
         proofFiles,
@@ -2376,7 +2509,7 @@ export class NyStoreDriver extends BaseExternalResellerDriver {
 
     return {
       status: 'uncertain',
-      orderRef,
+      orderRef: cleanOrderRef,
       idempotencyKey,
       deliveredItems: [],
       proofFiles,
@@ -2430,7 +2563,7 @@ export class NyStoreDriver extends BaseExternalResellerDriver {
       const data: any = await res.json().catch(() => null);
       if (res.ok && data && typeof data === 'object' && data.success !== false) {
         const rec = unwrapEnvelope(data);
-        const totalOrders = rec.total_orders ?? rec.orders_count ?? rec.orders;
+        const totalOrders = rec.order_count ?? rec.total_orders ?? rec.orders_count ?? rec.orders;
         statsCheck = {
           name: 'Stats API (GET /api/v1/stats)',
           ok: true,

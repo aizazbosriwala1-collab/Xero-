@@ -153,6 +153,7 @@ apiRouter.post('/api/webhooks/nystore', async (req: Request, res: Response) => {
   try {
     const rawBody = typeof (req as any).rawBody === 'string' ? (req as any).rawBody : JSON.stringify(req.body || {});
     const signatureHeader =
+      (req.headers['nystore-signature'] as string | undefined) ||
       (req.headers['x-nystore-signature'] as string | undefined) ||
       (req.headers['x-signature'] as string | undefined) ||
       (req.headers['x-webhook-signature'] as string | undefined) ||
