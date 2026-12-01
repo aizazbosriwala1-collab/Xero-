@@ -9828,8 +9828,8 @@ export async function runComprehensiveTests() {
       `INSERT INTO supplier_products (
         id, supplier, supplier_product_id, original_name, original_description,
         latest_cost, latest_stock, is_unlimited, is_available, supplier_type, raw_payload
-      ) VALUES ($1, 'cupponshub', 'ch_sku_voucher_1', 'C21 Store Gift Voucher', 'Digital voucher', '4.0000', 12, FALSE, TRUE, 'account', '{}')
-      ON CONFLICT (id) DO UPDATE SET is_available = TRUE, latest_cost = '4.0000', latest_stock = 12`,
+      ) VALUES ($1, 'cupponshub', 'muse_ai', 'Muse AI', 'Digital voucher', '4.0000', 12, FALSE, TRUE, 'account', '{}')
+      ON CONFLICT (id) DO UPDATE SET is_available = TRUE, supplier_product_id = 'muse_ai', latest_cost = '4.0000', latest_stock = 12`,
       [prodId]
     );
     await pricingService.setFixedRetailPrice(prodId, '7.50', adminId);
@@ -9863,25 +9863,59 @@ export async function runComprehensiveTests() {
         }
 
         if (url === 'https://cupponhub.shop/reseller/api/?action=balance') {
-          return new Response(JSON.stringify({ ok: true, balance_usdt: '125.0000', currency: 'USDT' }), { status: 200 });
+          return new Response(JSON.stringify({ ok: true, balance_usdt: '125.000000' }), { status: 200 });
         }
         if (url === 'https://cupponhub.shop/reseller/api/?action=products') {
           return new Response(JSON.stringify({
             ok: true,
-            products: [{ id: 'ch_sku_voucher_1', name: 'C21 Store Gift Voucher', your_cost: '4.0000', available_quantity: 12 }],
+            products: [
+              {
+                key: 'muse_ai',
+                name: 'Muse AI',
+                stock: 12,
+                price_usdt_from: '4.000000',
+                price_version_id: 12,
+                price_source: 'versioned',
+                max_quantity: 500,
+              },
+              {
+                key: 'spotify',
+                name: 'Spotify',
+                stock: 45,
+                price_usdt_from: '1.250000',
+                price_version_id: 14,
+                price_source: 'versioned',
+                max_quantity: 100,
+              },
+            ],
           }), { status: 200 });
         }
         if (url === 'https://cupponhub.shop/reseller/api/?action=purchase') {
+          const parsedBody = init?.body ? JSON.parse(String(init.body)) : {};
+          assert.strictEqual(parsedBody.product, 'muse_ai', 'CupponsHub purchase body must send product key');
           if (failFirstPostOrder) {
             failFirstPostOrder = false;
             return new Response('Gateway Timeout', { status: 504 });
           }
           return new Response(JSON.stringify({
             ok: true,
-            status: 'completed',
-            order_id: 'ch_ord_777',
-            voucher: 'VOUCHER-CH-777-XYZ',
-          }), { status: 200 });
+            idempotent_replay: false,
+            order: {
+              order_id: 'RA-20261005-4E9AC61A2B83D146',
+              product: 'muse_ai',
+              quantity: 1,
+              unit_usdt: '4.000000',
+              total_usdt: '4.000000',
+              balance_after: '121.000000',
+              status: 'completed',
+              stock_left: 11,
+              price_version_id: 12,
+              price_source: 'versioned',
+              items: ['VOUCHER-CH-777-XYZ'],
+              created_at: '2026-10-05 22:41:38',
+              completed_at: '2026-10-05 22:41:38',
+            },
+          }), { status: 201 });
         }
         if (url.startsWith('https://cupponhub.shop/reseller/api/?action=order&order_id=')) {
           if (url.includes('__diag_nonexistent_probe__')) {
@@ -9890,23 +9924,32 @@ export async function runComprehensiveTests() {
           return new Response(JSON.stringify({
             ok: true,
             order: {
-              id: 'ch_ord_recovered_504',
+              order_id: 'RA-20261005-REC504',
+              product: 'muse_ai',
+              quantity: 1,
               status: 'completed',
-              delivered_items: ['VOUCHER-CH-REC-504'],
+              items: ['VOUCHER-CH-REC-504'],
             },
           }), { status: 200 });
         }
         return new Response('{}', { status: 404 });
       });
 
-      // 1) Balance, Catalog Sync, Catalog-Derived Stock & Quote
+      // 1) Balance, Catalog Sync (key + price_usdt_from), Catalog-Derived Stock & Quote
       const bal = await supplierService.checkSupplierBalanceViaDriver('cupponshub');
       assert.strictEqual(bal.ok, true);
       assert.strictEqual(bal.balanceUsdt, '125.0000');
 
       const sync = await supplierService.syncSupplierViaDriver('cupponshub');
       assert.strictEqual(sync.ok, true);
-      assert.strictEqual(sync.totalCount, 1);
+      assert.strictEqual(sync.totalCount, 2);
+
+      const mirroredCheck = await db.queryRow<any>(
+        `SELECT * FROM supplier_catalog_mirror WHERE supplier_id = 'cupponshub' AND supplier_product_id = 'muse_ai'`
+      );
+      assert.ok(mirroredCheck, 'CupponsHub product using key + price_usdt_from must mirror cleanly');
+      assert.strictEqual(new Decimal(mirroredCheck.cost_usdt).toFixed(4), '4.0000');
+      assert.strictEqual(Number(mirroredCheck.stock), 12);
 
       const chDriver = supplierDriverRegistry.getDriver('cupponshub');
       const stockRes = await chDriver.stockCheck({
@@ -9915,12 +9958,12 @@ export async function runComprehensiveTests() {
         baseUrl: 'https://cupponhub.shop/reseller/api/',
         apiKey: 'ch_live_key_c21',
         fetchFn: (url, init) => (supplierService as any).performFetch(url, init),
-      }, 'ch_sku_voucher_1');
+      }, 'muse_ai');
       assert.strictEqual(stockRes.ok, true);
       assert.strictEqual(stockRes.inStock, true);
       assert.strictEqual(stockRes.stock, 12);
 
-      const quote = await supplierService.quoteProductViaDriver('cupponshub', 'ch_sku_voucher_1', 1);
+      const quote = await supplierService.quoteProductViaDriver('cupponshub', 'muse_ai', 1);
       assert.strictEqual(quote.ok, true);
       assert.strictEqual(quote.source, 'LIVE_CATALOG');
       assert.strictEqual(quote.unitCostUsdt, '4.0000');
@@ -9938,7 +9981,7 @@ export async function runComprehensiveTests() {
 
       // 2) Mapping + Order 504 -> UNCERTAIN -> Recovery via ?action=order&order_id=... completes cleanly
       await supplierEcosystemService.assignMappingSlot(
-        { masterProductId: prodId, slotRank: 1, supplierId: 'cupponshub', supplierProductId: 'ch_sku_voucher_1' },
+        { masterProductId: prodId, slotRank: 1, supplierId: 'cupponshub', supplierProductId: 'muse_ai' },
         adminId
       );
 
@@ -9960,13 +10003,14 @@ export async function runComprehensiveTests() {
           fetchFn: (url, init) => (supplierService as any).performFetch(url, init),
         },
         {
-          product_id: 'ch_sku_voucher_1',
+          product_id: 'muse_ai',
           quantity: 1,
           idempotency_key: 'ch_direct_purchase_ok_1',
         }
       );
       assert.strictEqual(directPurchase.success, true);
       assert.strictEqual(directPurchase.status, 'completed');
+      assert.strictEqual(directPurchase.order_ref, 'RA-20261005-4E9AC61A2B83D146');
       assert.deepStrictEqual(directPurchase.delivered_items, ['VOUCHER-CH-777-XYZ']);
 
       const [diag, health] = await Promise.all([

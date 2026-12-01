@@ -7,6 +7,9 @@ import {
   SupplierOrderLookupResult,
   SupplierReadOnlyDiagnosticResult,
 } from './supplier.js';
+import { createLogger } from './logger.js';
+
+const driverLogger = createLogger('SupplierDriver');
 
 export interface DriverContext {
   supplierId: string;
@@ -2730,7 +2733,21 @@ export class CupponsHubDriver extends BaseExternalResellerDriver {
 
   protected override normalizeRawProduct(p: any): SupplierRawProduct {
     const base = super.normalizeRawProduct(p);
+    const id =
+      p?.key ??
+      p?.product_key ??
+      p?.slug ??
+      p?.id ??
+      p?.service_id ??
+      p?.serviceId ??
+      p?.product_id ??
+      p?.sku ??
+      p?.code ??
+      base.id ??
+      '';
     const cost =
+      p?.price_usdt_from ??
+      p?.unit_usdt ??
       p?.your_cost ??
       p?.reseller_price ??
       p?.reseller_cost ??
@@ -2764,8 +2781,9 @@ export class CupponsHubDriver extends BaseExternalResellerDriver {
 
     return {
       ...base,
+      id,
       your_cost: cost,
-      price_usdt: p?.price_usdt ?? p?.price ?? cost,
+      price_usdt: p?.price_usdt_from ?? p?.price_usdt ?? p?.price ?? cost,
       stock,
       stock_quantity: stock,
       is_unlimited: isUnlimited,
@@ -2929,33 +2947,45 @@ export class CupponsHubDriver extends BaseExternalResellerDriver {
         };
       }
 
-      const rawArr: any[] = Array.isArray(data)
-        ? data
-        : Array.isArray(data.products)
-          ? data.products
-          : Array.isArray(data.services)
-            ? data.services
-            : Array.isArray(data.items)
-              ? data.items
-              : Array.isArray(data.catalog)
-                ? data.catalog
-                : Array.isArray(data.data)
-                  ? data.data
-                  : Array.isArray(data.data?.products)
-                    ? data.data.products
-                    : Array.isArray(data.data?.services)
-                      ? data.data.services
-                      : Array.isArray(data.data?.items)
-                        ? data.data.items
-                        : Array.isArray(data.result?.products)
-                          ? data.result.products
-                          : Array.isArray(data.result?.items)
-                            ? data.result.items
-                            : [];
+      const extractProductList = (root: any): any[] => {
+        if (Array.isArray(root)) return root;
+        if (!root || typeof root !== 'object') return [];
+        const candidates = [
+          root.products,
+          root.services,
+          root.items,
+          root.catalog,
+          root.data,
+          root.data?.products,
+          root.data?.services,
+          root.data?.items,
+          root.result?.products,
+          root.result?.items,
+        ];
+        for (const c of candidates) {
+          if (Array.isArray(c)) return c;
+          if (c && typeof c === 'object' && !Array.isArray(c)) {
+            const entries = Object.entries(c).filter(([, v]) => v && typeof v === 'object');
+            if (entries.length > 0) {
+              return entries.map(([k, v]) => ({ key: k, ...(v as Record<string, any>) }));
+            }
+          }
+        }
+        return [];
+      };
 
+      const rawArr = extractProductList(data);
       const products = rawArr
         .map(p => this.normalizeRawProduct(p))
         .filter(p => String(p.id || '').trim().length > 0);
+
+      if (products.length === 0) {
+        driverLogger.warn("Cuppon'sHub GET ?action=products returned 0 readable products", {
+          topLevelKeys: Array.isArray(data) ? ['<array>'] : Object.keys(data),
+          rawArrayCount: rawArr.length,
+          sampleKeys: rawArr[0] && typeof rawArr[0] === 'object' ? Object.keys(rawArr[0]) : [],
+        });
+      }
 
       return {
         ok: true,
@@ -3071,6 +3101,14 @@ export class CupponsHubDriver extends BaseExternalResellerDriver {
     }
 
     const apiCtx = this.withResolvedApiBase(ctx);
+    const purchaseBody: Record<string, unknown> = {
+      product: String(payload.product_id),
+      quantity: Math.max(1, Math.floor(payload.quantity || 1)),
+    };
+    if (payload.customer_email) {
+      purchaseBody.customer_email = payload.customer_email;
+    }
+
     try {
       const res = await this.doFetch(
         apiCtx,
@@ -3078,7 +3116,7 @@ export class CupponsHubDriver extends BaseExternalResellerDriver {
         {
           method: 'POST',
           headers: this.buildHeaders(apiCtx, { 'Idempotency-Key': payload.idempotency_key }),
-          body: JSON.stringify(payload),
+          body: JSON.stringify(purchaseBody),
         },
         15000
       );
