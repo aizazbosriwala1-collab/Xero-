@@ -794,6 +794,591 @@ export class SupplierEcosystemService {
       };
     });
   }
+
+  /**
+   * Admin-only read-only Supplier Intelligence search across ALL current & future suppliers.
+   * Returns Master Products, Primary/Backup suppliers, Supplier Costs, Stock, Supplier IDs,
+   * Current Routing state, Product Availability, and Unmapped Catalog Offers.
+   */
+  public async searchSupplierIntelligence(params: {
+    query: string;
+    includeUnavailable?: boolean;
+    limit?: number;
+  }): Promise<SupplierIntelligenceReport> {
+    const rawQuery = String(params.query || '').trim();
+    const tokens = rawQuery
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+    const includeUnavailable = params.includeUnavailable !== false;
+    const limit = Math.max(1, Math.min(200, Math.floor(params.limit ?? 50)));
+
+    const matchesTokens = (...fields: Array<unknown>): boolean => {
+      if (tokens.length === 0) return true;
+      const haystack = fields
+        .filter(v => v !== undefined && v !== null)
+        .map(v => String(v).toLowerCase())
+        .join(' ');
+      return tokens.every(t => haystack.includes(t));
+    };
+
+    const [supRes, spRes, mpRes, poRes, mapRes, mirrorRes] = await Promise.all([
+      db.query<any>('SELECT * FROM suppliers ORDER BY priority ASC, created_at ASC'),
+      db.query<any>('SELECT * FROM supplier_products ORDER BY original_name ASC'),
+      db.query<any>('SELECT * FROM master_products'),
+      db.query<any>('SELECT * FROM product_overrides'),
+      db.query<any>('SELECT * FROM product_supplier_mappings WHERE is_active = TRUE ORDER BY slot_rank ASC'),
+      db.query<any>('SELECT * FROM supplier_catalog_mirror ORDER BY name ASC'),
+    ]);
+
+    const supById = new Map<string, any>();
+    for (const s of supRes.rows) {
+      supById.set(String(s.id), s);
+    }
+
+    const mirrorByKey = new Map<string, any>();
+    const totalMirroredBySup = new Map<string, number>();
+    for (const m of mirrorRes.rows) {
+      const sid = String(m.supplier_id);
+      const spid = String(m.supplier_product_id);
+      mirrorByKey.set(`${sid}::${spid}`, m);
+      totalMirroredBySup.set(sid, (totalMirroredBySup.get(sid) || 0) + 1);
+      if (!supById.has(sid)) {
+        supById.set(sid, {
+          id: sid,
+          name: sid,
+          driver_key: sid,
+          priority: 999,
+          is_enabled: true,
+          routing_enabled: true,
+          ordering_enabled: true,
+          sync_enabled: true,
+          api_status: 'Healthy',
+        });
+      }
+    }
+
+    const mpById = new Map<string, any>(mpRes.rows.map(r => [String(r.id), r]));
+    const poById = new Map<string, any>(poRes.rows.map(r => [String(r.product_id), r]));
+    const spById = new Map<string, any>(spRes.rows.map(r => [String(r.id), r]));
+
+    const mapsByProd = new Map<string, any[]>();
+    const mappedMirrorKeys = new Set<string>();
+    for (const m of mapRes.rows) {
+      const pid = String(m.master_product_id);
+      const list = mapsByProd.get(pid) || [];
+      list.push(m);
+      mapsByProd.set(pid, list);
+      mappedMirrorKeys.add(`${String(m.supplier_id)}::${String(m.supplier_product_id)}`);
+    }
+
+    const allMasterIds = new Set<string>([
+      ...spById.keys(),
+      ...mpById.keys(),
+    ]);
+
+    const getSupplierFlags = (sid: string) => {
+      const sup = supById.get(sid);
+      const isEnabled = sup ? sup.is_enabled !== false : sid === 'aitoolshop';
+      const routingEnabled = sup ? sup.routing_enabled !== false : true;
+      const orderingEnabled = sup ? sup.ordering_enabled !== false : true;
+      return {
+        supplierName: String(sup?.name || sid),
+        driverKey: String(sup?.driver_key || sid),
+        isEnabled,
+        routingEnabled,
+        orderingEnabled,
+        eligible: isEnabled && routingEnabled && orderingEnabled,
+      };
+    };
+
+    const masterMatches: SupplierIntelligenceMasterMatch[] = [];
+    const matchCountBySup = new Map<string, number>();
+    const bumpSupCount = (sid: string) => {
+      matchCountBySup.set(sid, (matchCountBySup.get(sid) || 0) + 1);
+    };
+
+    // Pre-index mirror items matching keyword once for cross-supplier discovery
+    const keywordMatchingMirrorItems = mirrorRes.rows.filter(m =>
+      matchesTokens(m.name, m.description, m.supplier_product_id, m.supplier_id)
+    );
+
+    for (const masterId of allMasterIds) {
+      const sp = spById.get(masterId);
+      const mp = mpById.get(masterId);
+      const po = poById.get(masterId);
+
+      const canonicalName = String(mp?.canonical_name || sp?.original_name || masterId);
+      const displayName = String(po?.display_name_override || canonicalName);
+      const description = String(mp?.description || sp?.original_description || '');
+      const isMasterAvailable = sp ? Boolean(sp.is_available) : Boolean(mp?.is_active !== false);
+      const isHidden = Boolean(po?.is_hidden);
+
+      const explicitMaps = mapsByProd.get(masterId) || [];
+      const effectiveRows =
+        explicitMaps.length > 0
+          ? explicitMaps
+          : sp
+            ? [
+                {
+                  slot_rank: 1,
+                  supplier_id: String(sp.supplier || 'aitoolshop'),
+                  supplier_product_id: String(sp.supplier_product_id),
+                },
+              ]
+            : [];
+
+      if (effectiveRows.length === 0 && !sp) {
+        continue;
+      }
+
+      const mappedSuppliers: SupplierIntelligenceSlotDetail[] = effectiveRows.map(row => {
+        const rank = Number(row.slot_rank) as 1 | 2 | 3 | 4;
+        const sid = String(row.supplier_id);
+        const spid = String(row.supplier_product_id);
+        const mir = mirrorByKey.get(`${sid}::${spid}`);
+        const flags = getSupplierFlags(sid);
+
+        const isLegacyOrigin = Boolean(sp && sid === String(sp.supplier || 'aitoolshop') && spid === String(sp.supplier_product_id));
+        const costSource = mir?.cost_usdt ?? (isLegacyOrigin ? sp?.latest_cost : undefined);
+        const costUsdt = costSource !== undefined && costSource !== null ? new Decimal(costSource).toFixed(4) : null;
+
+        const stockSource = mir?.stock ?? (isLegacyOrigin ? sp?.latest_stock : undefined);
+        const stock = stockSource !== undefined && stockSource !== null && Number.isFinite(Number(stockSource))
+          ? Number(stockSource)
+          : null;
+        const isUnlimited = mir
+          ? Boolean(mir.is_unlimited)
+          : isLegacyOrigin
+            ? Boolean(sp?.is_unlimited)
+            : false;
+        const inStock = mir
+          ? Boolean(mir.is_available && (isUnlimited || (stock !== null && stock > 0)))
+          : isLegacyOrigin
+            ? Boolean(sp?.is_available && (isUnlimited || (stock !== null && stock > 0)))
+            : false;
+
+        return {
+          slotRank: rank,
+          slotLabel: this.slotLabelForRank(rank),
+          supplierId: sid,
+          supplierName: flags.supplierName,
+          driverKey: flags.driverKey,
+          supplierProductId: spid,
+          mirrorName: mir?.name || (isLegacyOrigin ? sp?.original_name : undefined),
+          costUsdt,
+          stock,
+          isUnlimited,
+          inStock,
+          supplierEnabled: flags.isEnabled,
+          routingEnabled: flags.routingEnabled,
+          orderingEnabled: flags.orderingEnabled,
+          eligibleForRoute: flags.eligible,
+          lastSyncedAt: mir?.last_synced_at
+            ? new Date(mir.last_synced_at).toISOString()
+            : isLegacyOrigin && sp?.last_synced_at
+              ? new Date(sp.last_synced_at).toISOString()
+              : null,
+        };
+      });
+
+      const directMatch = matchesTokens(
+        masterId,
+        canonicalName,
+        displayName,
+        description,
+        sp?.supplier_product_id,
+        ...mappedSuppliers.flatMap(s => [s.supplierProductId, s.mirrorName, s.supplierName])
+      );
+      if (!directMatch) {
+        continue;
+      }
+
+      if (!includeUnavailable && !isMasterAvailable) {
+        continue;
+      }
+
+      const eligibleTargets = mappedSuppliers
+        .filter(s => s.eligibleForRoute)
+        .map(s => ({
+          slotRank: s.slotRank,
+          slotLabel: s.slotLabel,
+          supplierId: s.supplierId,
+          supplierName: s.supplierName,
+          supplierProductId: s.supplierProductId,
+          driverKey: s.driverKey,
+          costUsdt: s.costUsdt,
+          stock: s.stock,
+          isUnlimited: s.isUnlimited,
+          inStock: s.inStock,
+        }));
+
+      const blockedTargets = mappedSuppliers
+        .filter(s => !s.eligibleForRoute)
+        .map(s => {
+          const reasons: string[] = [];
+          if (!s.supplierEnabled) reasons.push('disabled');
+          if (!s.routingEnabled) reasons.push('routing_off');
+          if (!s.orderingEnabled) reasons.push('ordering_off');
+          return {
+            slotRank: s.slotRank,
+            slotLabel: s.slotLabel,
+            supplierId: s.supplierId,
+            supplierName: s.supplierName,
+            supplierProductId: s.supplierProductId,
+            reason: reasons.join(', ') || 'inactive',
+          };
+        });
+
+      const activeTarget = eligibleTargets[0] || null;
+      const primarySupplier = mappedSuppliers.find(s => s.slotRank === 1) || mappedSuppliers[0] || null;
+      const backupSuppliers = mappedSuppliers.filter(s => s !== primarySupplier);
+
+      let routeSummary = 'NO_ACTIVE_ROUTE';
+      if (eligibleTargets.length > 0) {
+        const chainStr = eligibleTargets
+          .map(t => `${t.slotLabel}: ${t.supplierName} (${t.supplierProductId})`)
+          .join(' -> ');
+        routeSummary =
+          primarySupplier && !primarySupplier.eligibleForRoute
+            ? `Failover Active [${chainStr}]`
+            : chainStr;
+      } else if (blockedTargets.length > 0) {
+        routeSummary = `BLOCKED (${blockedTargets.map(b => `${b.supplierName}: ${b.reason}`).join('; ')})`;
+      }
+
+      // Correlate unmapped/mapped mirror offers for this product or keyword
+      const mappedKeySet = new Set(mappedSuppliers.map(m => `${m.supplierId}::${m.supplierProductId}`));
+      const slotByKey = new Map(mappedSuppliers.map(m => [`${m.supplierId}::${m.supplierProductId}`, m.slotRank]));
+      const matchingSupplierOffers: SupplierIntelligenceOffer[] = [];
+      const seenOfferKeys = new Set<string>();
+
+      for (const m of mappedSuppliers) {
+        const key = `${m.supplierId}::${m.supplierProductId}`;
+        seenOfferKeys.add(key);
+        bumpSupCount(m.supplierId);
+        matchingSupplierOffers.push({
+          supplierId: m.supplierId,
+          supplierName: m.supplierName,
+          driverKey: m.driverKey,
+          supplierProductId: m.supplierProductId,
+          name: m.mirrorName || canonicalName,
+          costUsdt: m.costUsdt,
+          stock: m.stock,
+          isUnlimited: m.isUnlimited,
+          inStock: m.inStock,
+          isAvailable: m.inStock,
+          isMapped: true,
+          mappedSlotRank: m.slotRank,
+          supplierEnabled: m.supplierEnabled,
+          routingEnabled: m.routingEnabled,
+          orderingEnabled: m.orderingEnabled,
+          lastSyncedAt: m.lastSyncedAt,
+        });
+      }
+
+      for (const mir of keywordMatchingMirrorItems) {
+        const sid = String(mir.supplier_id);
+        const spid = String(mir.supplier_product_id);
+        const key = `${sid}::${spid}`;
+        if (seenOfferKeys.has(key)) continue;
+        // Include if keyword was searched and the mirror product matches the query tokens
+        if (tokens.length === 0) continue;
+        seenOfferKeys.add(key);
+        const flags = getSupplierFlags(sid);
+        const stock = Number.isFinite(Number(mir.stock)) ? Number(mir.stock) : 0;
+        const isUnlimited = Boolean(mir.is_unlimited);
+        const inStock = Boolean(mir.is_available && (isUnlimited || stock > 0));
+        matchingSupplierOffers.push({
+          supplierId: sid,
+          supplierName: flags.supplierName,
+          driverKey: flags.driverKey,
+          supplierProductId: spid,
+          name: String(mir.name || spid),
+          costUsdt: mir.cost_usdt !== null && mir.cost_usdt !== undefined ? new Decimal(mir.cost_usdt).toFixed(4) : null,
+          stock,
+          isUnlimited,
+          inStock,
+          isAvailable: Boolean(mir.is_available),
+          isMapped: mappedKeySet.has(key),
+          mappedSlotRank: slotByKey.get(key) ?? null,
+          supplierEnabled: flags.isEnabled,
+          routingEnabled: flags.routingEnabled,
+          orderingEnabled: flags.orderingEnabled,
+          lastSyncedAt: mir.last_synced_at ? new Date(mir.last_synced_at).toISOString() : null,
+        });
+      }
+
+      const pricedMapped = mappedSuppliers
+        .filter(m => m.costUsdt !== null)
+        .sort((a, b) => new Decimal(a.costUsdt!).cmp(new Decimal(b.costUsdt!)));
+
+      const pricedOffers = matchingSupplierOffers
+        .filter(o => o.costUsdt !== null)
+        .sort((a, b) => new Decimal(a.costUsdt!).cmp(new Decimal(b.costUsdt!)));
+
+      const lowestMappedCostUsdt = pricedMapped[0]?.costUsdt ?? null;
+      const lowestCostOffer = pricedOffers[0]
+        ? {
+            supplierId: pricedOffers[0].supplierId,
+            supplierName: pricedOffers[0].supplierName,
+            supplierProductId: pricedOffers[0].supplierProductId,
+            costUsdt: pricedOffers[0].costUsdt!,
+            stock: pricedOffers[0].stock,
+            isUnlimited: pricedOffers[0].isUnlimited,
+            inStock: pricedOffers[0].inStock,
+          }
+        : null;
+
+      const hasActiveSupplier = eligibleTargets.length > 0;
+      const hasInStockMappedSupplier = mappedSuppliers.some(s => s.eligibleForRoute && s.inStock);
+
+      masterMatches.push({
+        masterProduct: {
+          id: masterId,
+          canonicalName,
+          displayName,
+          description,
+          isAvailable: isMasterAvailable,
+          isHidden,
+          explicitMappingCount: explicitMaps.length,
+        },
+        primarySupplier,
+        backupSuppliers,
+        mappedSuppliers,
+        matchingSupplierOffers,
+        currentRoute: {
+          activeTarget,
+          eligibleTargets,
+          blockedTargets,
+          hasActiveSupplier,
+          failoverReady: eligibleTargets.length > 1,
+          routeSummary,
+        },
+        productAvailability: {
+          customerAvailable: isMasterAvailable && !isHidden && hasActiveSupplier,
+          hasInStockMappedSupplier,
+          inStockMappedCount: mappedSuppliers.filter(s => s.inStock).length,
+          totalMappedCount: mappedSuppliers.length,
+          lowestMappedCostUsdt,
+          lowestCostOffer,
+        },
+      });
+    }
+
+    // Also surface any matching supplier catalog items across ALL suppliers that are not mapped to any Master Product
+    const unmappedCatalogOffers: SupplierIntelligenceOffer[] = [];
+    for (const mir of keywordMatchingMirrorItems) {
+      const sid = String(mir.supplier_id);
+      const spid = String(mir.supplier_product_id);
+      const key = `${sid}::${spid}`;
+      if (mappedMirrorKeys.has(key)) continue;
+
+      const isLegacyDirectMatch = spRes.rows.some(
+        sp => String(sp.supplier || 'aitoolshop') === sid && String(sp.supplier_product_id) === spid
+      );
+      if (isLegacyDirectMatch) continue;
+
+      const stock = Number.isFinite(Number(mir.stock)) ? Number(mir.stock) : 0;
+      const isUnlimited = Boolean(mir.is_unlimited);
+      const isAvailable = Boolean(mir.is_available);
+      if (!includeUnavailable && !isAvailable) continue;
+
+      const flags = getSupplierFlags(sid);
+      bumpSupCount(sid);
+      unmappedCatalogOffers.push({
+        supplierId: sid,
+        supplierName: flags.supplierName,
+        driverKey: flags.driverKey,
+        supplierProductId: spid,
+        name: String(mir.name || spid),
+        costUsdt: mir.cost_usdt !== null && mir.cost_usdt !== undefined ? new Decimal(mir.cost_usdt).toFixed(4) : null,
+        stock,
+        isUnlimited,
+        inStock: isAvailable && (isUnlimited || stock > 0),
+        isAvailable,
+        isMapped: false,
+        mappedSlotRank: null,
+        supplierEnabled: flags.isEnabled,
+        routingEnabled: flags.routingEnabled,
+        orderingEnabled: flags.orderingEnabled,
+        lastSyncedAt: mir.last_synced_at ? new Date(mir.last_synced_at).toISOString() : null,
+      });
+    }
+
+    const limitedMasters = masterMatches.slice(0, limit);
+    const limitedUnmapped = unmappedCatalogOffers.slice(0, limit);
+
+    const suppliersSearched = Array.from(supById.values())
+      .sort((a, b) => Number(a.priority ?? 100) - Number(b.priority ?? 100))
+      .map(s => {
+        const sid = String(s.id);
+        return {
+          supplierId: sid,
+          supplierName: String(s.name || sid),
+          driverKey: String(s.driver_key || sid),
+          priority: Number(s.priority ?? 100),
+          isEnabled: s.is_enabled !== false,
+          routingEnabled: s.routing_enabled !== false,
+          orderingEnabled: s.ordering_enabled !== false,
+          syncEnabled: s.sync_enabled !== false,
+          apiStatus: String(s.api_status || (s.is_enabled !== false ? 'Healthy' : 'Offline')),
+          totalMirroredCount: totalMirroredBySup.get(sid) || 0,
+          matchedCount: matchCountBySup.get(sid) || 0,
+        };
+      });
+
+    return {
+      query: rawQuery,
+      tokens,
+      searchedAt: new Date().toISOString(),
+      suppliersSearched,
+      masterProducts: limitedMasters,
+      unmappedCatalogOffers: limitedUnmapped,
+      summary: {
+        totalMasterMatches: masterMatches.length,
+        returnedMasterMatches: limitedMasters.length,
+        totalUnmappedOffers: unmappedCatalogOffers.length,
+        returnedUnmappedOffers: limitedUnmapped.length,
+        suppliersWithMatches: suppliersSearched.filter(s => s.matchedCount > 0).length,
+      },
+    };
+  }
+}
+
+export interface SupplierIntelligenceSlotDetail {
+  slotRank: 1 | 2 | 3 | 4;
+  slotLabel: string;
+  supplierId: string;
+  supplierName: string;
+  driverKey: string;
+  supplierProductId: string;
+  mirrorName?: string;
+  costUsdt: string | null;
+  stock: number | null;
+  isUnlimited: boolean;
+  inStock: boolean;
+  supplierEnabled: boolean;
+  routingEnabled: boolean;
+  orderingEnabled: boolean;
+  eligibleForRoute: boolean;
+  lastSyncedAt: string | null;
+}
+
+export interface SupplierIntelligenceOffer {
+  supplierId: string;
+  supplierName: string;
+  driverKey: string;
+  supplierProductId: string;
+  name: string;
+  costUsdt: string | null;
+  stock: number | null;
+  isUnlimited: boolean;
+  inStock: boolean;
+  isAvailable: boolean;
+  isMapped: boolean;
+  mappedSlotRank: number | null;
+  supplierEnabled: boolean;
+  routingEnabled: boolean;
+  orderingEnabled: boolean;
+  lastSyncedAt: string | null;
+}
+
+export interface SupplierIntelligenceMasterMatch {
+  masterProduct: {
+    id: string;
+    canonicalName: string;
+    displayName: string;
+    description: string;
+    isAvailable: boolean;
+    isHidden: boolean;
+    explicitMappingCount: number;
+  };
+  primarySupplier: SupplierIntelligenceSlotDetail | null;
+  backupSuppliers: SupplierIntelligenceSlotDetail[];
+  mappedSuppliers: SupplierIntelligenceSlotDetail[];
+  matchingSupplierOffers: SupplierIntelligenceOffer[];
+  currentRoute: {
+    activeTarget: {
+      slotRank: number;
+      slotLabel: string;
+      supplierId: string;
+      supplierName: string;
+      supplierProductId: string;
+      driverKey: string;
+      costUsdt: string | null;
+      stock: number | null;
+      isUnlimited: boolean;
+      inStock: boolean;
+    } | null;
+    eligibleTargets: Array<{
+      slotRank: number;
+      slotLabel: string;
+      supplierId: string;
+      supplierName: string;
+      supplierProductId: string;
+      driverKey: string;
+      costUsdt: string | null;
+      stock: number | null;
+      isUnlimited: boolean;
+      inStock: boolean;
+    }>;
+    blockedTargets: Array<{
+      slotRank: number;
+      slotLabel: string;
+      supplierId: string;
+      supplierName: string;
+      supplierProductId: string;
+      reason: string;
+    }>;
+    hasActiveSupplier: boolean;
+    failoverReady: boolean;
+    routeSummary: string;
+  };
+  productAvailability: {
+    customerAvailable: boolean;
+    hasInStockMappedSupplier: boolean;
+    inStockMappedCount: number;
+    totalMappedCount: number;
+    lowestMappedCostUsdt: string | null;
+    lowestCostOffer: {
+      supplierId: string;
+      supplierName: string;
+      supplierProductId: string;
+      costUsdt: string;
+      stock: number | null;
+      isUnlimited: boolean;
+      inStock: boolean;
+    } | null;
+  };
+}
+
+export interface SupplierIntelligenceReport {
+  query: string;
+  tokens: string[];
+  searchedAt: string;
+  suppliersSearched: Array<{
+    supplierId: string;
+    supplierName: string;
+    driverKey: string;
+    priority: number;
+    isEnabled: boolean;
+    routingEnabled: boolean;
+    orderingEnabled: boolean;
+    syncEnabled: boolean;
+    apiStatus: string;
+    totalMirroredCount: number;
+    matchedCount: number;
+  }>;
+  masterProducts: SupplierIntelligenceMasterMatch[];
+  unmappedCatalogOffers: SupplierIntelligenceOffer[];
+  summary: {
+    totalMasterMatches: number;
+    returnedMasterMatches: number;
+    totalUnmappedOffers: number;
+    returnedUnmappedOffers: number;
+    suppliersWithMatches: number;
+  };
 }
 
 export const supplierEcosystemService = new SupplierEcosystemService();

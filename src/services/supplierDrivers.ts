@@ -269,6 +269,11 @@ function extractDriverDeliveredItems(data: any): string[] {
     'license',
     'keys',
     'codes',
+    'code',
+    'vouchers',
+    'voucher',
+    'coupons',
+    'coupon',
     'pins',
     'secrets',
     'secret',
@@ -2607,100 +2612,797 @@ export class NyStoreDriver extends BaseExternalResellerDriver {
 
 /**
  * Live External Supplier Driver: Cuppon'sHub
- * Supports: Balance, Products (Catalog Sync), Live Inventory (stockCheck),
- * Quote, Purchase, Order Recovery, Health & Diagnostics.
+ * Official API Contract (https://cupponhub.shop/reseller/api/):
+ * - Auth Header: X-API-Key: ch_live_xxx
+ * - GET  ?action=balance
+ * - GET  ?action=products
+ * - POST ?action=purchase
+ * - GET  ?action=order&order_id=...
+ * Note: Responses use { ok: boolean, error?: string, ... }. Quote & Stock derive live from ?action=products.
  */
 export class CupponsHubDriver extends BaseExternalResellerDriver {
   public readonly driverKey = 'cupponshub';
   public readonly displayName = "Cuppon'sHub";
   protected readonly envPrefix = 'CUPPONSHUB';
 
-  public override async stockCheck(ctx: DriverContext, supplierProductId: string): Promise<DriverStockCheckResult> {
+  /**
+   * Normalize Cuppon'sHub base URL so whether CUPPONSHUB_BASE_URL is configured as
+   * https://cupponhub.shop, https://cupponhub.shop/, https://cupponhub.shop/reseller/api,
+   * or https://cupponhub.shop/reseller/api/, requests cleanly target .../reseller/api/?action=...
+   */
+  public static resolveApiBaseUrl(rawBaseUrl: string): string {
+    const clean = String(rawBaseUrl || '').trim().replace(/\/+$/, '');
+    if (!clean) return '';
+    if (/\/reseller\/api$/i.test(clean)) {
+      return `${clean}/`;
+    }
+    if (/\.php$/i.test(clean)) {
+      return clean;
+    }
+    try {
+      const u = new URL(clean);
+      const pathname = u.pathname.replace(/\/+$/, '');
+      if (!pathname || pathname === '/reseller') {
+        return `${u.origin}/reseller/api/`;
+      }
+    } catch {
+      // Preserve explicit custom strings
+    }
+    return `${clean}/`;
+  }
+
+  private withResolvedApiBase(ctx: DriverContext): DriverContext {
+    return {
+      ...ctx,
+      baseUrl: CupponsHubDriver.resolveApiBaseUrl(ctx.baseUrl),
+    };
+  }
+
+  protected override buildHeaders(ctx: DriverContext, extra?: Record<string, string>): Record<string, string> {
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      ...(extra || {}),
+    };
+    if (ctx.apiKey) {
+      headers['X-API-Key'] = ctx.apiKey;
+    }
+    return headers;
+  }
+
+  protected override async doFetch(
+    ctx: DriverContext,
+    path: string,
+    init: RequestInit,
+    timeoutMs = 10000
+  ): Promise<Response> {
+    const fetchImpl = ctx.fetchFn || fetch;
+    const resolvedBase = CupponsHubDriver.resolveApiBaseUrl(ctx.baseUrl);
+    let url: string;
+    if (path.startsWith('http')) {
+      url = path;
+    } else if (path.startsWith('?')) {
+      url = `${resolvedBase}${path}`;
+    } else {
+      const baseNoSlash = resolvedBase.replace(/\/+$/, '');
+      url = `${baseNoSlash}${path.startsWith('/') ? path : `/${path}`}`;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetchImpl(url, {
+        ...init,
+        signal: init.signal || controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private isEnvelopeFailure(data: any): boolean {
+    return Boolean(data && typeof data === 'object' && (data.ok === false || data.success === false));
+  }
+
+  private extractErrorText(data: any, fallback: string): string {
+    if (!data || typeof data !== 'object') return fallback;
+    const candidate =
+      data.error ??
+      data.message ??
+      data.data?.error ??
+      data.data?.message ??
+      data.result?.error ??
+      data.result?.message;
+    return candidate !== undefined && candidate !== null && String(candidate).trim()
+      ? String(candidate).trim()
+      : fallback;
+  }
+
+  private mapErrorCode(rawError: unknown, httpStatus: number): string {
+    const clean = String(rawError || '').trim();
+    const norm = clean.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+    if (norm === 'INVALID_API_KEY' || norm === 'UNAUTHORIZED' || httpStatus === 401) return 'INVALID_API_KEY';
+    if (norm === 'INSUFFICIENT_BALANCE' || norm === 'INSUFFICIENT_FUNDS' || httpStatus === 402) return 'INSUFFICIENT_BALANCE';
+    if (norm === 'OUT_OF_STOCK' || norm === 'NO_STOCK') return 'OUT_OF_STOCK';
+    if (norm === 'PRODUCT_NOT_FOUND' || norm === 'PRODUCT_UNAVAILABLE') return 'PRODUCT_UNAVAILABLE';
+    if (norm) return norm;
+    return `HTTP_${httpStatus || 500}`;
+  }
+
+  protected override normalizeRawProduct(p: any): SupplierRawProduct {
+    const base = super.normalizeRawProduct(p);
+    const cost =
+      p?.your_cost ??
+      p?.reseller_price ??
+      p?.reseller_cost ??
+      p?.wholesale_price ??
+      p?.unit_price ??
+      p?.cost_usdt ??
+      p?.cost ??
+      p?.price_usdt ??
+      p?.price ??
+      base.your_cost ??
+      0;
+    const rawStockCandidate =
+      p?.stock ??
+      p?.stock_quantity ??
+      p?.stock_count ??
+      p?.available_stock ??
+      p?.available_quantity ??
+      p?.qty ??
+      p?.quantity;
+    const hasExplicitNumericStock =
+      rawStockCandidate !== undefined &&
+      rawStockCandidate !== null &&
+      String(rawStockCandidate).trim() !== '' &&
+      Number.isFinite(Number(rawStockCandidate));
+    const stock = hasExplicitNumericStock ? Number(rawStockCandidate) : base.stock ?? 0;
+    const explicitAvailableFlag = p?.in_stock === true || p?.available === true;
+    const isUnlimited =
+      Boolean(p?.is_unlimited ?? p?.unlimited) ||
+      stock > 1000 ||
+      (!hasExplicitNumericStock && explicitAvailableFlag);
+
+    return {
+      ...base,
+      your_cost: cost,
+      price_usdt: p?.price_usdt ?? p?.price ?? cost,
+      stock,
+      stock_quantity: stock,
+      is_unlimited: isUnlimited,
+    };
+  }
+
+  protected override getRecoveryCheckTitle(): string {
+    return 'Order Recovery (GET ?action=order&order_id=...)';
+  }
+
+  public override async balanceCheck(ctx: DriverContext): Promise<DriverBalanceResult> {
     const started = Date.now();
     const readiness = this.hasCredentialsAndEndpoint(ctx);
     if (!readiness.ready) {
       return {
         ok: false,
-        inStock: false,
-        stock: 0,
-        isUnlimited: false,
+        currency: 'USDT',
         latencyMs: Date.now() - started,
         error: readiness.reason,
         integrated: true,
       };
     }
 
-    const pid = String(supplierProductId);
-    const probePaths = [
-      `/inventory/${encodeURIComponent(pid)}`,
-      `/inventory?product_id=${encodeURIComponent(pid)}`,
-    ];
-
-    for (const path of probePaths) {
+    const apiCtx = this.withResolvedApiBase(ctx);
+    try {
+      const res = await this.doFetch(
+        apiCtx,
+        '?action=balance',
+        { method: 'GET', headers: this.buildHeaders(apiCtx) },
+        8000
+      );
+      const rawText = await res.text();
+      let data: any = null;
       try {
-        const res = await this.doFetch(ctx, path, { method: 'GET', headers: this.buildHeaders(ctx) }, 8000);
-        if (res.ok) {
-          const raw = await res.json().catch(() => null);
-          if (raw && typeof raw === 'object' && raw.success !== false) {
-            const rec = Array.isArray(raw.items)
-              ? raw.items.find((x: any) => String(x?.product_id ?? x?.id ?? '') === pid) || raw
-              : Array.isArray(raw.inventory)
-                ? raw.inventory.find((x: any) => String(x?.product_id ?? x?.id ?? '') === pid) || raw
-                : unwrapEnvelope(raw);
-            const rawStock =
-              rec.available_stock ?? rec.available_quantity ?? rec.stock ?? rec.stock_quantity ?? rec.quantity ?? 0;
-            const stock = Number.isFinite(Number(rawStock)) ? Number(rawStock) : 0;
-            const isUnlimited = Boolean(rec.is_unlimited || rec.unlimited || stock > 1000);
-            const inStock =
-              rec.in_stock !== undefined ? Boolean(rec.in_stock) : isUnlimited || stock > 0;
-            return {
-              ok: true,
-              inStock,
-              stock,
-              isUnlimited,
-              latencyMs: Date.now() - started,
-              integrated: true,
-            };
+        data = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        data = null;
+      }
+
+      if (!res.ok) {
+        return {
+          ok: false,
+          currency: 'USDT',
+          latencyMs: Date.now() - started,
+          error: this.extractErrorText(data, `HTTP ${res.status}`),
+          integrated: true,
+        };
+      }
+      if (!data || typeof data !== 'object' || Array.isArray(data) || this.isEnvelopeFailure(data)) {
+        return {
+          ok: false,
+          currency: 'USDT',
+          latencyMs: Date.now() - started,
+          error: this.extractErrorText(data, 'MALFORMED_JSON'),
+          integrated: true,
+        };
+      }
+
+      const unwrapped = unwrapEnvelope(data);
+      const containers = [
+        unwrapped,
+        data,
+        data.wallet,
+        data.account,
+        data.reseller,
+        data.data?.wallet,
+        data.data?.account,
+      ].filter((c): c is Record<string, any> => Boolean(c && typeof c === 'object' && !Array.isArray(c)));
+
+      const balanceKeys = [
+        'balance',
+        'balance_usdt',
+        'available_balance',
+        'available',
+        'wallet_balance',
+        'credits',
+        'credit',
+        'funds',
+      ];
+
+      let rawBal: unknown = undefined;
+      let currency = 'USDT';
+      for (const c of containers) {
+        if (typeof c.currency === 'string' && c.currency.trim()) {
+          currency = c.currency.trim();
+        }
+        if (rawBal === undefined) {
+          for (const key of balanceKeys) {
+            if (c[key] !== undefined && c[key] !== null && String(c[key]).trim() !== '') {
+              rawBal = c[key];
+              break;
+            }
           }
         }
-        if (res.status !== 404 && res.status !== 405 && res.status !== 501) {
-          return {
-            ok: false,
-            inStock: false,
-            stock: 0,
-            isUnlimited: false,
-            latencyMs: Date.now() - started,
-            error: `HTTP ${res.status}`,
-            integrated: true,
-          };
-        }
-      } catch {
-        // Fallback smoothly to next inventory path or quote/catalog
       }
-    }
 
-    return await super.stockCheck(ctx, supplierProductId);
+      const balance = parseSafeDecimal(rawBal ?? 0, 0);
+      return {
+        ok: true,
+        balanceUsdt: balance.toFixed(4),
+        currency,
+        latencyMs: Date.now() - started,
+        integrated: true,
+      };
+    } catch (err: any) {
+      return {
+        ok: false,
+        currency: 'USDT',
+        latencyMs: Date.now() - started,
+        error: err?.message || 'NETWORK_ERROR',
+        integrated: true,
+      };
+    }
   }
 
-  protected override async fallbackOrderRecovery(
+  public override async catalogSync(ctx: DriverContext): Promise<DriverCatalogResult> {
+    const started = Date.now();
+    const readiness = this.hasCredentialsAndEndpoint(ctx);
+    if (!readiness.ready) {
+      return {
+        ok: false,
+        products: [],
+        latencyMs: Date.now() - started,
+        error: readiness.reason,
+        integrated: true,
+      };
+    }
+
+    const apiCtx = this.withResolvedApiBase(ctx);
+    try {
+      const res = await this.doFetch(
+        apiCtx,
+        '?action=products',
+        { method: 'GET', headers: this.buildHeaders(apiCtx) },
+        12000
+      );
+      const rawText = await res.text();
+      let data: any = null;
+      try {
+        data = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        data = null;
+      }
+
+      if (!res.ok) {
+        return {
+          ok: false,
+          products: [],
+          latencyMs: Date.now() - started,
+          error: this.extractErrorText(data, `HTTP ${res.status}`),
+          integrated: true,
+        };
+      }
+      if (!data || typeof data !== 'object' || (!Array.isArray(data) && this.isEnvelopeFailure(data))) {
+        return {
+          ok: false,
+          products: [],
+          latencyMs: Date.now() - started,
+          error: this.extractErrorText(data, 'MALFORMED_JSON'),
+          integrated: true,
+        };
+      }
+
+      const rawArr: any[] = Array.isArray(data)
+        ? data
+        : Array.isArray(data.products)
+          ? data.products
+          : Array.isArray(data.services)
+            ? data.services
+            : Array.isArray(data.items)
+              ? data.items
+              : Array.isArray(data.catalog)
+                ? data.catalog
+                : Array.isArray(data.data)
+                  ? data.data
+                  : Array.isArray(data.data?.products)
+                    ? data.data.products
+                    : Array.isArray(data.data?.services)
+                      ? data.data.services
+                      : Array.isArray(data.data?.items)
+                        ? data.data.items
+                        : Array.isArray(data.result?.products)
+                          ? data.result.products
+                          : Array.isArray(data.result?.items)
+                            ? data.result.items
+                            : [];
+
+      const products = rawArr
+        .map(p => this.normalizeRawProduct(p))
+        .filter(p => String(p.id || '').trim().length > 0);
+
+      return {
+        ok: true,
+        products,
+        latencyMs: Date.now() - started,
+        integrated: true,
+      };
+    } catch (err: any) {
+      return {
+        ok: false,
+        products: [],
+        latencyMs: Date.now() - started,
+        error: err?.message || 'NETWORK_ERROR',
+        integrated: true,
+      };
+    }
+  }
+
+  public override async quote(
+    ctx: DriverContext,
+    params: { supplierProductId: string | number; quantity: number }
+  ): Promise<DriverQuoteResult> {
+    const started = Date.now();
+    const pid = String(params.supplierProductId);
+    const qty = Math.max(1, Math.floor(params.quantity || 1));
+    const readiness = this.hasCredentialsAndEndpoint(ctx);
+    if (!readiness.ready) {
+      return {
+        ok: false,
+        supplierProductId: pid,
+        quantity: qty,
+        currency: 'USDT',
+        inStock: false,
+        latencyMs: Date.now() - started,
+        source: 'UNAVAILABLE',
+        error: readiness.reason,
+        integrated: true,
+      };
+    }
+
+    const cat = await this.catalogSync(ctx);
+    if (!cat.ok) {
+      return {
+        ok: false,
+        supplierProductId: pid,
+        quantity: qty,
+        currency: 'USDT',
+        inStock: false,
+        latencyMs: Date.now() - started,
+        source: 'UNAVAILABLE',
+        error: cat.error,
+        integrated: true,
+      };
+    }
+
+    const found = cat.products.find(p => String(p.id) === pid);
+    if (!found) {
+      return {
+        ok: false,
+        supplierProductId: pid,
+        quantity: qty,
+        currency: 'USDT',
+        inStock: false,
+        latencyMs: Date.now() - started,
+        source: 'LIVE_CATALOG',
+        error: `Product not listed in ${this.displayName} catalog`,
+        integrated: true,
+      };
+    }
+
+    const unitCost = parseSafeDecimal(found.your_cost ?? found.price_usdt ?? 0, 0);
+    const stock = Number(found.stock ?? found.stock_quantity ?? 0);
+    const isUnlimited = Boolean(found.is_unlimited || stock > 1000);
+    return {
+      ok: true,
+      supplierProductId: pid,
+      quantity: qty,
+      unitCostUsdt: unitCost.toFixed(4),
+      totalCostUsdt: unitCost.times(qty).toFixed(4),
+      currency: 'USDT',
+      inStock: isUnlimited || stock >= qty,
+      availableStock: Number.isFinite(stock) ? stock : 0,
+      isUnlimited,
+      latencyMs: Date.now() - started,
+      source: 'LIVE_CATALOG',
+      integrated: true,
+    };
+  }
+
+  public override async stockCheck(ctx: DriverContext, supplierProductId: string): Promise<DriverStockCheckResult> {
+    const started = Date.now();
+    const q = await this.quote(ctx, { supplierProductId, quantity: 1 });
+    return {
+      ok: q.ok,
+      inStock: q.inStock,
+      stock: q.availableStock ?? (q.inStock ? 1 : 0),
+      isUnlimited: Boolean(q.isUnlimited),
+      latencyMs: Date.now() - started,
+      error: q.error,
+      integrated: true,
+    };
+  }
+
+  public override async purchase(ctx: DriverContext, payload: SupplierOrderPayload): Promise<SupplierOrderResponse> {
+    const readiness = this.hasCredentialsAndEndpoint(ctx);
+    if (!readiness.ready) {
+      return {
+        success: false,
+        status: 'failed',
+        error_code: !ctx.apiKey ? 'INVALID_API_KEY' : 'SUPPLIER_UNAVAILABLE',
+        message: readiness.reason || `${this.displayName} credentials not configured`,
+      };
+    }
+
+    const apiCtx = this.withResolvedApiBase(ctx);
+    try {
+      const res = await this.doFetch(
+        apiCtx,
+        '?action=purchase',
+        {
+          method: 'POST',
+          headers: this.buildHeaders(apiCtx, { 'Idempotency-Key': payload.idempotency_key }),
+          body: JSON.stringify(payload),
+        },
+        15000
+      );
+
+      const rawText = await res.text();
+      let data: any = null;
+      try {
+        data = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        data = null;
+      }
+
+      if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        return {
+          success: false,
+          status: 'failed',
+          error_code: 'UNCERTAIN_MALFORMED_RESPONSE',
+          message: `${this.displayName} returned non-JSON or malformed response (HTTP ${res.status}). Requires reconciliation before refunding.`,
+        };
+      }
+
+      const record = unwrapEnvelope(data);
+      const rawStatus = typeof record?.status === 'string'
+        ? record.status.trim().toLowerCase()
+        : typeof data.status === 'string'
+          ? data.status.trim().toLowerCase()
+          : '';
+      const orderRef = extractDriverOrderRef(record, data);
+      const deliveredItems = extractDriverDeliveredItems(data);
+
+      if (res.status === 200 || res.status === 201) {
+        if (rawStatus === 'uncertain') {
+          return {
+            success: false,
+            status: 'failed',
+            order_ref: orderRef,
+            error_code: 'UNCERTAIN_SUPPLIER_STATUS',
+            message: this.extractErrorText(record, `${this.displayName} returned uncertain order outcome; queued for lookup recovery.`),
+            raw: data,
+          };
+        }
+
+        const explicitFailure =
+          data.ok === false ||
+          data.success === false ||
+          record?.ok === false ||
+          record?.success === false ||
+          FAILED_STATUS_SET.has(rawStatus) ||
+          (rawStatus === 'error' && hasNonBenignErrorCode(record?.error_code ?? data.error_code ?? data.error)) ||
+          hasNonBenignErrorCode(record?.error_code ?? data.error_code ?? data.error);
+
+        if (explicitFailure) {
+          const defaultErr = rawStatus === 'failed_no_charge' ? 'FAILED_NO_CHARGE' : 'SUPPLIER_REJECTED';
+          const errRaw = record?.error_code ?? data.error_code ?? record?.error ?? data.error;
+          return {
+            success: false,
+            status: 'failed',
+            order_ref: orderRef,
+            error_code: errRaw ? this.mapErrorCode(errRaw, res.status) : defaultErr,
+            message: this.extractErrorText(record, this.extractErrorText(data, `${this.displayName} rejected order`)),
+            raw: data,
+          };
+        }
+
+        if (rawStatus === 'replayed') {
+          return {
+            success: true,
+            status: 'replayed',
+            order_ref: orderRef,
+            delivered_items: deliveredItems,
+            raw: data,
+          };
+        }
+
+        if (DELIVERED_STATUS_SET.has(rawStatus)) {
+          return {
+            success: true,
+            status: 'completed',
+            order_ref: orderRef,
+            delivered_items: deliveredItems,
+            raw: data,
+          };
+        }
+
+        if (PENDING_INVITE_SET.has(rawStatus)) {
+          return {
+            success: true,
+            status: 'pending_invite',
+            order_ref: orderRef,
+            delivered_items: deliveredItems,
+            raw: data,
+          };
+        }
+
+        if (IN_PROGRESS_SET.has(rawStatus)) {
+          return {
+            success: true,
+            status: 'pending',
+            order_ref: orderRef,
+            delivered_items: deliveredItems,
+            raw: data,
+          };
+        }
+
+        if (deliveredItems.length > 0 || orderRef) {
+          return {
+            success: true,
+            status: deliveredItems.length > 0 ? 'completed' : 'pending_invite',
+            order_ref: orderRef,
+            delivered_items: deliveredItems,
+            raw: data,
+          };
+        }
+
+        return {
+          success: false,
+          status: 'failed',
+          error_code: 'UNCERTAIN_MALFORMED_RESPONSE',
+          message: `${this.displayName} returned 200 without recognized status, order reference, or delivery payload.`,
+          raw: data,
+        };
+      }
+
+      if (res.status === 408 || res.status === 429 || res.status >= 500) {
+        const errCode = this.mapErrorCode(record?.error_code ?? data.error_code ?? data.error, res.status);
+        const isDeterministic = [
+          'OUT_OF_STOCK',
+          'INSUFFICIENT_BALANCE',
+          'INVALID_API_KEY',
+          'PRODUCT_UNAVAILABLE',
+          'INVALID_EMAIL',
+          'FAILED_NO_CHARGE',
+        ].includes(errCode);
+        if (!isDeterministic) {
+          return {
+            success: false,
+            status: 'failed',
+            order_ref: orderRef,
+            error_code: `UNCERTAIN_HTTP_${res.status}`,
+            message: this.extractErrorText(
+              data,
+              `${this.displayName} returned ambiguous HTTP ${res.status}. Requires reconciliation before refunding.`
+            ),
+            raw: data,
+          };
+        }
+      }
+
+      const errorCode = this.mapErrorCode(record?.error_code ?? data.error_code ?? record?.error ?? data.error, res.status);
+      return {
+        success: false,
+        status: 'failed',
+        order_ref: orderRef,
+        error_code: errorCode,
+        message: this.extractErrorText(data, `${this.displayName} order rejected (HTTP ${res.status})`),
+        raw: data,
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        status: 'failed',
+        error_code: 'UNCERTAIN_TIMEOUT',
+        message:
+          err?.message || `${this.displayName} purchase timed out or network error. Requires reconciliation before refunding.`,
+      };
+    }
+  }
+
+  public override async orderRecovery(
     ctx: DriverContext,
     params: { supplierOrderRef?: string | null; idempotencyKey?: string | null }
-  ): Promise<SupplierOrderLookupResult | null> {
-    if (!params.supplierOrderRef || !params.supplierOrderRef.trim()) return null;
+  ): Promise<SupplierOrderLookupResult> {
+    const readiness = this.hasCredentialsAndEndpoint(ctx);
+    if (!readiness.ready) {
+      return {
+        ok: false,
+        found: false,
+        httpStatus: 0,
+        lookupMethod: 'NONE',
+        status: 'error',
+        delivered_items: [],
+        error_code: !ctx.apiKey ? 'INVALID_API_KEY' : 'NOT_INTEGRATED',
+        message: readiness.reason,
+      };
+    }
+
+    const lookupId = params.supplierOrderRef?.trim() || params.idempotencyKey?.trim() || '';
+    if (!lookupId) {
+      return {
+        ok: false,
+        found: false,
+        httpStatus: 0,
+        lookupMethod: 'NONE',
+        status: 'error',
+        delivered_items: [],
+        error_code: 'EMPTY_LOOKUP_KEY',
+        message: `No order_ref or idempotency_key supplied for ${this.displayName} recovery lookup.`,
+      };
+    }
+
+    const apiCtx = this.withResolvedApiBase(ctx);
     try {
-      const refRes = await this.doFetch(
-        ctx,
-        `/order/${encodeURIComponent(params.supplierOrderRef.trim())}`,
-        { method: 'GET', headers: this.buildHeaders(ctx) },
+      const res = await this.doFetch(
+        apiCtx,
+        `?action=order&order_id=${encodeURIComponent(lookupId)}`,
+        { method: 'GET', headers: this.buildHeaders(apiCtx) },
         10000
       );
-      if (refRes.status === 404) return null;
-      const data = await refRes.json().catch(() => null);
-      if (!refRes.ok || !data || typeof data !== 'object') return null;
-      return this.parseLookupJsonPayload(data, refRes.status, 'GET_ORDER_BY_REF', params);
-    } catch {
-      return null;
+
+      const rawText = await res.text();
+      let data: any = null;
+      try {
+        data = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        data = null;
+      }
+
+      const isNotFoundText = (obj: any): boolean => {
+        if (!obj || typeof obj !== 'object') return false;
+        const msg = String(obj.error || obj.message || obj.error_code || '').toLowerCase();
+        return obj.found === false || obj.order?.found === false || /not.?found|unknown.?order|no.?order|does.?not.?exist/i.test(msg);
+      };
+
+      if (res.status === 404) {
+        if (data && typeof data === 'object' && isNotFoundText(data)) {
+          return {
+            ok: true,
+            found: false,
+            httpStatus: 404,
+            lookupMethod: 'GET_ORDER_BY_REF',
+            status: 'not_found',
+            delivered_items: [],
+            error_code: 'ORDER_NOT_FOUND',
+            message: this.extractErrorText(data, `Order not found at ${this.displayName}`),
+            raw: data,
+          };
+        }
+        return {
+          ok: false,
+          found: false,
+          httpStatus: 404,
+          lookupMethod: 'GET_ORDER_BY_REF',
+          status: 'error',
+          delivered_items: [],
+          error_code: 'HTTP_404',
+          message: this.extractErrorText(data, `${this.displayName} GET ?action=order returned HTTP 404`),
+          raw: data || undefined,
+        };
+      }
+
+      if (!res.ok) {
+        return {
+          ok: false,
+          found: false,
+          httpStatus: res.status,
+          lookupMethod: 'GET_ORDER_BY_REF',
+          status: 'error',
+          delivered_items: [],
+          error_code: this.mapErrorCode(data?.error_code ?? data?.error, res.status),
+          message: this.extractErrorText(data, `${this.displayName} GET ?action=order returned HTTP ${res.status}`),
+          raw: data || undefined,
+        };
+      }
+
+      if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        return {
+          ok: false,
+          found: false,
+          httpStatus: res.status,
+          lookupMethod: 'GET_ORDER_BY_REF',
+          status: 'error',
+          delivered_items: [],
+          error_code: 'MALFORMED_JSON',
+          message: `${this.displayName} GET ?action=order returned malformed JSON response.`,
+        };
+      }
+
+      if (isNotFoundText(data)) {
+        return {
+          ok: true,
+          found: false,
+          httpStatus: res.status,
+          lookupMethod: 'GET_ORDER_BY_REF',
+          status: 'not_found',
+          delivered_items: [],
+          error_code: 'ORDER_NOT_FOUND',
+          message: this.extractErrorText(data, `Order not found at ${this.displayName}`),
+          raw: data,
+        };
+      }
+
+      if (this.isEnvelopeFailure(data) && !data.order && !data.status) {
+        return {
+          ok: true,
+          found: true,
+          httpStatus: res.status,
+          lookupMethod: 'GET_ORDER_BY_REF',
+          status: 'failed',
+          order_ref: params.supplierOrderRef || undefined,
+          idempotency_key: params.idempotencyKey || undefined,
+          delivered_items: [],
+          error_code: this.mapErrorCode(data.error_code ?? data.error, res.status),
+          message: this.extractErrorText(data, `${this.displayName} reported order failure`),
+          raw: data,
+        };
+      }
+
+      return this.parseLookupJsonPayload(data, res.status, 'GET_ORDER_BY_REF', params);
+    } catch (err: any) {
+      return {
+        ok: false,
+        found: false,
+        httpStatus: 0,
+        lookupMethod: 'GET_ORDER_BY_REF',
+        status: 'error',
+        delivered_items: [],
+        error_code: 'NETWORK_ERROR',
+        message: err?.message || `${this.displayName} GET ?action=order network error/timeout`,
+      };
     }
+  }
+
+  public override async diagnostics(ctx: DriverContext): Promise<DriverDiagnosticsResult> {
+    return await super.diagnostics(this.withResolvedApiBase(ctx));
   }
 
   protected override async getExtraDiagnosticChecks(
@@ -2708,16 +3410,16 @@ export class CupponsHubDriver extends BaseExternalResellerDriver {
     firstProduct?: SupplierRawProduct
   ) {
     if (!firstProduct) {
-      return [{ name: 'Inventory API Check', ok: true, detail: 'No sample SKU in catalog to probe inventory' }];
+      return [{ name: 'Catalog Stock Check (GET ?action=products)', ok: true, detail: 'No sample SKU in catalog to verify stock' }];
     }
     const inv = await this.stockCheck(ctx, String(firstProduct.id));
     return [
       {
-        name: 'Inventory API Check',
+        name: 'Catalog Stock Check (GET ?action=products)',
         ok: inv.ok,
         detail: inv.ok
           ? `${firstProduct.name.slice(0, 24)}: stock=${inv.isUnlimited ? 'unlimited' : inv.stock} (inStock=${inv.inStock})`
-          : inv.error || 'Inventory check failed',
+          : inv.error || 'Stock check failed',
       },
     ];
   }

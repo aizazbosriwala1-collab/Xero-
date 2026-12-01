@@ -5,6 +5,7 @@ import { config, getSanitizedConfig } from '../config/env.js';
 import { telegramBotRouter } from '../telegram/bot.js';
 import { pricingService } from '../services/pricing.js';
 import { supplierService } from '../services/supplier.js';
+import { supplierEcosystemService } from '../services/supplierEcosystem.js';
 import { NyStoreDriver } from '../services/supplierDrivers.js';
 import { orderService } from '../services/order.js';
 import { manualPaymentService } from '../services/manualPayment.js';
@@ -261,6 +262,36 @@ apiRouter.post('/api/admin/sync', requireAdminApiAuth, async (_req: Request, res
   try {
     const result = await supplierService.syncCatalogue();
     res.json({ success: true, result });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Admin: Supplier Intelligence Search (Read-only across all current & future suppliers)
+apiRouter.get('/api/admin/supplier-intelligence', requireAdminApiAuth, async (req: Request, res: Response) => {
+  try {
+    const rawQuery =
+      typeof req.query.q === 'string'
+        ? req.query.q
+        : typeof req.query.keyword === 'string'
+          ? req.query.keyword
+          : typeof req.query.search === 'string'
+            ? req.query.search
+            : '';
+    if (rawQuery.length > 120) {
+      res.status(400).json({ error: 'Search query must be 120 characters or fewer.' });
+      return;
+    }
+    const includeUnavailable = req.query.includeUnavailable !== 'false';
+    const rawLimit = typeof req.query.limit === 'string' ? Number.parseInt(req.query.limit, 10) : 50;
+    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(200, rawLimit)) : 50;
+
+    const report = await supplierEcosystemService.searchSupplierIntelligence({
+      query: rawQuery,
+      includeUnavailable,
+      limit,
+    });
+    res.json(report);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }

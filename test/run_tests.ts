@@ -53,7 +53,7 @@ import { launchAuditService } from '../src/services/audit.js';
 import { perfTracker } from '../src/services/perfTracker.js';
 import { promotionService } from '../src/services/promotion.js';
 import { menuCache } from '../src/telegram/menuCache.js';
-import { supplierDriverRegistry, NyStoreDriver, parseSafeDecimal } from '../src/services/supplierDrivers.js';
+import { supplierDriverRegistry, NyStoreDriver, CupponsHubDriver, parseSafeDecimal } from '../src/services/supplierDrivers.js';
 import { supplierEcosystemService } from '../src/services/supplierEcosystem.js';
 import { apiRouter, handleNyStoreWebhookHttp } from '../src/api/routes.js';
 import {
@@ -9845,52 +9845,61 @@ export async function runComprehensiveTests() {
       await supplierService.setSupplierFlag('cupponshub', 'sync_enabled', true, adminId);
 
       supplierService.setTestCupponsHubConfig({
-        baseUrl: 'https://mock-cupponshub.local/v1',
-        apiKey: 'ch_api_key_c21',
+        baseUrl: 'https://cupponhub.shop',
+        apiKey: 'ch_live_key_c21',
       });
 
+      assert.strictEqual(CupponsHubDriver.resolveApiBaseUrl('https://cupponhub.shop'), 'https://cupponhub.shop/reseller/api/');
+      assert.strictEqual(CupponsHubDriver.resolveApiBaseUrl('https://cupponhub.shop/reseller/api/'), 'https://cupponhub.shop/reseller/api/');
+
       let failFirstPostOrder = true;
-      supplierService.setFetchOverride(async (url: string) => {
-        if (url.includes('mock-cupponshub.local/v1/balance')) {
-          return new Response(JSON.stringify({ balance_usdt: '125.0000', currency: 'USDT' }), { status: 200 });
+      supplierService.setFetchOverride(async (url: string, init?: RequestInit) => {
+        const hdrs = (init?.headers || {}) as Record<string, string>;
+        if (!hdrs['X-API-Key'] || hdrs['X-API-Key'] !== 'ch_live_key_c21') {
+          return new Response(JSON.stringify({ ok: false, error: 'invalid_api_key' }), { status: 401 });
         }
-        if (url.includes('mock-cupponshub.local/v1/products')) {
+        if (hdrs['Authorization']) {
+          return new Response(JSON.stringify({ ok: false, error: 'unexpected_bearer_header' }), { status: 400 });
+        }
+
+        if (url === 'https://cupponhub.shop/reseller/api/?action=balance') {
+          return new Response(JSON.stringify({ ok: true, balance_usdt: '125.0000', currency: 'USDT' }), { status: 200 });
+        }
+        if (url === 'https://cupponhub.shop/reseller/api/?action=products') {
           return new Response(JSON.stringify({
+            ok: true,
             products: [{ id: 'ch_sku_voucher_1', name: 'C21 Store Gift Voucher', your_cost: '4.0000', available_quantity: 12 }],
           }), { status: 200 });
         }
-        if (url.includes('mock-cupponshub.local/v1/inventory/ch_sku_voucher_1')) {
-          return new Response(JSON.stringify({ product_id: 'ch_sku_voucher_1', available_quantity: 12, in_stock: true }), { status: 200 });
-        }
-        if (url.includes('mock-cupponshub.local/v1/quote')) {
-          return new Response(JSON.stringify({ product_id: 'ch_sku_voucher_1', unit_cost: '4.0000', available_stock: 12, in_stock: true }), { status: 200 });
-        }
-        if (url.includes('mock-cupponshub.local/v1/order') && !url.includes('/orders/')) {
+        if (url === 'https://cupponhub.shop/reseller/api/?action=purchase') {
           if (failFirstPostOrder) {
             failFirstPostOrder = false;
             return new Response('Gateway Timeout', { status: 504 });
           }
           return new Response(JSON.stringify({
-            success: true,
+            ok: true,
             status: 'completed',
-            order_ref: 'ch_ord_777',
-            delivered_items: ['VOUCHER-CH-777-XYZ'],
+            order_id: 'ch_ord_777',
+            voucher: 'VOUCHER-CH-777-XYZ',
           }), { status: 200 });
         }
-        if (url.includes('mock-cupponshub.local/v1/orders/lookup')) {
+        if (url.startsWith('https://cupponhub.shop/reseller/api/?action=order&order_id=')) {
           if (url.includes('__diag_nonexistent_probe__')) {
-            return new Response(JSON.stringify({ found: false, status: 'not_found' }), { status: 404 });
+            return new Response(JSON.stringify({ ok: false, error: 'order_not_found' }), { status: 404 });
           }
           return new Response(JSON.stringify({
-            status: 'completed',
-            order_ref: 'ch_ord_recovered_504',
-            delivered_items: ['VOUCHER-CH-REC-504'],
+            ok: true,
+            order: {
+              id: 'ch_ord_recovered_504',
+              status: 'completed',
+              delivered_items: ['VOUCHER-CH-REC-504'],
+            },
           }), { status: 200 });
         }
         return new Response('{}', { status: 404 });
       });
 
-      // 1) Balance, Catalog Sync, Live Inventory, Quote
+      // 1) Balance, Catalog Sync, Catalog-Derived Stock & Quote
       const bal = await supplierService.checkSupplierBalanceViaDriver('cupponshub');
       assert.strictEqual(bal.ok, true);
       assert.strictEqual(bal.balanceUsdt, '125.0000');
@@ -9903,8 +9912,8 @@ export async function runComprehensiveTests() {
       const stockRes = await chDriver.stockCheck({
         supplierId: 'cupponshub',
         supplierName: "Cuppon'sHub",
-        baseUrl: 'https://mock-cupponshub.local/v1',
-        apiKey: 'ch_api_key_c21',
+        baseUrl: 'https://cupponhub.shop/reseller/api/',
+        apiKey: 'ch_live_key_c21',
         fetchFn: (url, init) => (supplierService as any).performFetch(url, init),
       }, 'ch_sku_voucher_1');
       assert.strictEqual(stockRes.ok, true);
@@ -9913,9 +9922,21 @@ export async function runComprehensiveTests() {
 
       const quote = await supplierService.quoteProductViaDriver('cupponshub', 'ch_sku_voucher_1', 1);
       assert.strictEqual(quote.ok, true);
+      assert.strictEqual(quote.source, 'LIVE_CATALOG');
       assert.strictEqual(quote.unitCostUsdt, '4.0000');
 
-      // 2) Mapping + Order 504 -> UNCERTAIN -> Recovery completes cleanly
+      // 1b) Invalid key {"ok":false,"error":"invalid_api_key"} surfaces exact Cuppon'sHub error
+      const invalidKeyStock = await chDriver.balanceCheck({
+        supplierId: 'cupponshub',
+        supplierName: "Cuppon'sHub",
+        baseUrl: 'https://cupponhub.shop/reseller/api/',
+        apiKey: 'ch_wrong_key',
+        fetchFn: (url, init) => (supplierService as any).performFetch(url, init),
+      });
+      assert.strictEqual(invalidKeyStock.ok, false);
+      assert.strictEqual(invalidKeyStock.error, 'invalid_api_key');
+
+      // 2) Mapping + Order 504 -> UNCERTAIN -> Recovery via ?action=order&order_id=... completes cleanly
       await supplierEcosystemService.assignMappingSlot(
         { masterProductId: prodId, slotRank: 1, supplierId: 'cupponshub', supplierProductId: 'ch_sku_voucher_1' },
         adminId
@@ -9929,14 +9950,33 @@ export async function runComprehensiveTests() {
       assert.strictEqual(rec.status, 'COMPLETED');
       assert.deepStrictEqual(rec.deliveredItems, ['VOUCHER-CH-REC-504']);
 
-      // 3) Diagnostics (includes Inventory API Check) & Health
+      // 3) Diagnostics & Health (plus direct purchase verification)
+      const directPurchase = await chDriver.purchase(
+        {
+          supplierId: 'cupponshub',
+          supplierName: "Cuppon'sHub",
+          baseUrl: 'https://cupponhub.shop/reseller/api/',
+          apiKey: 'ch_live_key_c21',
+          fetchFn: (url, init) => (supplierService as any).performFetch(url, init),
+        },
+        {
+          product_id: 'ch_sku_voucher_1',
+          quantity: 1,
+          idempotency_key: 'ch_direct_purchase_ok_1',
+        }
+      );
+      assert.strictEqual(directPurchase.success, true);
+      assert.strictEqual(directPurchase.status, 'completed');
+      assert.deepStrictEqual(directPurchase.delivered_items, ['VOUCHER-CH-777-XYZ']);
+
       const [diag, health] = await Promise.all([
         supplierService.runSupplierDriverDiagnostics('cupponshub'),
         supplierService.runSupplierHealthCheck('cupponshub'),
       ]);
       assert.strictEqual(diag.ok, true);
       assert.strictEqual(health.ok, true);
-      assert.ok(diag.checks.some(c => c.name === 'Inventory API Check' && c.ok));
+      assert.ok(diag.checks.some(c => c.name === 'Catalog Stock Check (GET ?action=products)' && c.ok));
+      assert.ok(diag.checks.some(c => c.name === 'Order Recovery (GET ?action=order&order_id=...)' && c.ok));
     } finally {
       supplierService.resetTestState();
       (config.safety as any).liveOrderingEnabled = prevLive;
@@ -10590,6 +10630,165 @@ export async function runComprehensiveTests() {
         await db.query('DELETE FROM support_messages WHERE ticket_id = $1', [ticketId]).catch(() => {});
         await db.query('DELETE FROM support_tickets WHERE id = $1', [ticketId]).catch(() => {});
       }
+    }
+  });
+
+  currentCategory = 'Admin Supplier Intelligence Layer';
+  console.log(`\n--- ${currentCategory} ---`);
+
+  await it('SupplierIntelligence 1: Admin multi-supplier keyword search (Muse/ChatGPT/Claude/CapCut/Spotify/Netflix + Future Suppliers) and Auth', 'mock_integration', async () => {
+    const adminId = String(config.telegram.adminIds[0]);
+    const origAdminSecret = process.env.ADMIN_API_SECRET;
+    const futureSupId = 'future_alpha';
+    const masterProdId = 'sp_si_chatgpt_plus';
+    const netflixProdId = 'sp_si_netflix';
+
+    const app = express();
+    app.use(express.json());
+    app.use(apiRouter);
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const address = server.address() as { port: number };
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    try {
+      await supplierService.registerFailoverSupplier(
+        { id: futureSupId, name: 'Future Alpha Reseller', baseUrl: 'https://future-alpha.test/v1', priority: 600 },
+        adminId
+      );
+      await supplierService.setSupplierFlag('nystore', 'is_enabled', true, adminId);
+      await supplierService.setSupplierFlag('nystore', 'routing_enabled', true, adminId);
+      await supplierService.setSupplierFlag('nystore', 'ordering_enabled', true, adminId);
+      await supplierService.setSupplierFlag('cupponshub', 'is_enabled', false, adminId);
+
+      // Master products (ChatGPT + Netflix)
+      await db.query(
+        `INSERT INTO supplier_products (
+          id, supplier, supplier_product_id, original_name, original_description,
+          latest_cost, latest_stock, is_unlimited, is_available, supplier_type, raw_payload
+        ) VALUES
+          ($1, 'aitoolshop', 'ai_gpt_1m', 'ChatGPT Plus 1 Month Private', 'AI subscription', '9.5000', 14, FALSE, TRUE, 'account', '{}'),
+          ($2, 'nystore', 'ny_nf_1m', 'Netflix UHD 1 Month', 'Streaming account', '3.2000', 30, FALSE, TRUE, 'account', '{}')
+        ON CONFLICT (id) DO UPDATE SET is_available = TRUE`,
+        [masterProdId, netflixProdId]
+      );
+
+      // Mirror items across AiToolShop, NyStore, Cuppon'sHub, ZFour, and Future Alpha
+      await Promise.all([
+        supplierEcosystemService.mirrorSupplierProducts('aitoolshop', [
+          { id: 'ai_gpt_1m', name: 'ChatGPT Plus 1 Month Private', description: 'AI account', your_cost: '9.50', stock: 14, is_unlimited: false },
+          { id: 'ai_claude_1m', name: 'Claude Pro 1 Month', description: 'Anthropic AI', your_cost: '11.00', stock: 5, is_unlimited: false },
+        ]),
+        supplierEcosystemService.mirrorSupplierProducts('nystore', [
+          { id: 'ny_gpt_1m', name: 'ChatGPT Plus Shared Invite', description: 'OpenAI invite', your_cost: '7.25', stock: 22, is_unlimited: false },
+          { id: 'ny_muse_1m', name: 'Muse Pro AI 1 Month', description: 'Music & AI', your_cost: '4.10', stock: 9, is_unlimited: false },
+          { id: 'ny_nf_1m', name: 'Netflix UHD 1 Month', description: '4K screen', your_cost: '3.20', stock: 30, is_unlimited: false },
+        ]),
+        supplierEcosystemService.mirrorSupplierProducts('cupponshub', [
+          { id: 'ch_gpt_1m', name: 'ChatGPT Plus Voucher', description: 'Gift key', your_cost: '8.40', stock: 6, is_unlimited: false },
+          { id: 'ch_capcut_1m', name: 'CapCut Pro 1 Month', description: 'Video editor', your_cost: '2.90', stock: 40, is_unlimited: false },
+        ]),
+        supplierEcosystemService.mirrorSupplierProducts('zfour', [
+          { id: 'zf_spotify_3m', name: 'Spotify Premium 3 Months', description: 'Music', your_cost: '5.50', stock: 18, is_unlimited: false },
+          { id: 'zf_gpt_unmapped', name: 'ChatGPT Team Seat', description: 'Unmapped offer', your_cost: '6.80', stock: 3, is_unlimited: false },
+        ]),
+        supplierEcosystemService.mirrorSupplierProducts(futureSupId, [
+          { id: 'fa_claude_1m', name: 'Claude Max Enterprise', description: 'Future supplier AI', your_cost: '18.00', stock: 9999, is_unlimited: true },
+        ]),
+      ]);
+
+      // Map Primary (AiToolShop) + Backups (NyStore active, Cuppon'sHub disabled) for ChatGPT Plus
+      await supplierEcosystemService.assignMappingSlot(
+        { masterProductId: masterProdId, slotRank: 1, supplierId: 'aitoolshop', supplierProductId: 'ai_gpt_1m' },
+        adminId
+      );
+      await supplierEcosystemService.assignMappingSlot(
+        { masterProductId: masterProdId, slotRank: 2, supplierId: 'nystore', supplierProductId: 'ny_gpt_1m' },
+        adminId
+      );
+      await supplierEcosystemService.assignMappingSlot(
+        { masterProductId: masterProdId, slotRank: 3, supplierId: 'cupponshub', supplierProductId: 'ch_gpt_1m' },
+        adminId
+      );
+
+      // 1) Search "ChatGPT" returns Master Product, Primary, Backups, Costs, Stock, IDs, Route, Availability + Unmapped ZFour offer
+      const gptReport = await supplierEcosystemService.searchSupplierIntelligence({ query: 'ChatGPT' });
+      assert.ok(gptReport.summary.totalMasterMatches >= 1);
+      const gpt = gptReport.masterProducts.find(m => m.masterProduct.id === masterProdId)!;
+      assert.ok(gpt, 'Expected seeded ChatGPT master product in intelligence matches');
+      assert.strictEqual(gpt.masterProduct.id, masterProdId);
+      assert.strictEqual(gpt.primarySupplier?.supplierId, 'aitoolshop');
+      assert.strictEqual(gpt.primarySupplier?.supplierProductId, 'ai_gpt_1m');
+      assert.strictEqual(gpt.primarySupplier?.costUsdt, '9.5000');
+      assert.strictEqual(gpt.primarySupplier?.stock, 14);
+      assert.strictEqual(gpt.backupSuppliers.length, 2);
+      assert.strictEqual(gpt.backupSuppliers[0].supplierId, 'nystore');
+      assert.strictEqual(gpt.backupSuppliers[0].costUsdt, '7.2500');
+      assert.strictEqual(gpt.currentRoute.activeTarget?.supplierId, 'aitoolshop');
+      assert.strictEqual(gpt.currentRoute.eligibleTargets.length, 2);
+      assert.strictEqual(gpt.currentRoute.blockedTargets.length, 1);
+      assert.strictEqual(gpt.currentRoute.blockedTargets[0].supplierId, 'cupponshub');
+      assert.strictEqual(gpt.productAvailability.customerAvailable, true);
+      assert.strictEqual(gpt.productAvailability.lowestMappedCostUsdt, '7.2500');
+      assert.strictEqual(gpt.productAvailability.lowestCostOffer?.supplierId, 'zfour');
+      assert.strictEqual(gpt.productAvailability.lowestCostOffer?.costUsdt, '6.8000');
+      assert.ok(gptReport.unmappedCatalogOffers.some(o => o.supplierId === 'zfour' && o.supplierProductId === 'zf_gpt_unmapped'));
+
+      // 2) Disabling Primary supplier shifts Current Route activeTarget to Backup 1 (NyStore) immediately
+      await supplierService.setSupplierFlag('aitoolshop', 'routing_enabled', false, adminId);
+      const failoverReport = await supplierEcosystemService.searchSupplierIntelligence({ query: 'ChatGPT' });
+      const failoverGpt = failoverReport.masterProducts.find(m => m.masterProduct.id === masterProdId)!;
+      assert.strictEqual(failoverGpt.currentRoute.activeTarget?.supplierId, 'nystore');
+      assert.ok(failoverGpt.currentRoute.routeSummary.startsWith('Failover Active'));
+      await supplierService.setSupplierFlag('aitoolshop', 'routing_enabled', true, adminId);
+
+      // 3) Keywords across all suppliers: Muse (NyStore), Claude (AiToolShop + Future Alpha), CapCut (Cuppon'sHub), Spotify (ZFour), Netflix (Master/NyStore)
+      const [museRes, claudeRes, capcutRes, spotifyRes, netflixRes] = await Promise.all([
+        supplierEcosystemService.searchSupplierIntelligence({ query: 'Muse' }),
+        supplierEcosystemService.searchSupplierIntelligence({ query: 'Claude' }),
+        supplierEcosystemService.searchSupplierIntelligence({ query: 'CapCut' }),
+        supplierEcosystemService.searchSupplierIntelligence({ query: 'Spotify' }),
+        supplierEcosystemService.searchSupplierIntelligence({ query: 'Netflix' }),
+      ]);
+      assert.ok(museRes.unmappedCatalogOffers.some(o => o.supplierId === 'nystore' && o.name.includes('Muse')));
+      assert.ok(claudeRes.unmappedCatalogOffers.some(o => o.supplierId === 'aitoolshop'));
+      assert.ok(claudeRes.unmappedCatalogOffers.some(o => o.supplierId === futureSupId && o.isUnlimited));
+      assert.ok(capcutRes.unmappedCatalogOffers.some(o => o.supplierId === 'cupponshub' && o.costUsdt === '2.9000'));
+      assert.ok(spotifyRes.unmappedCatalogOffers.some(o => o.supplierId === 'zfour' && o.stock === 18));
+      assert.ok(netflixRes.masterProducts.some(m => m.masterProduct.id === netflixProdId));
+
+      // 4) Admin HTTP endpoint enforces ADMIN_API_SECRET and serves intelligence JSON when authorized
+      process.env.ADMIN_API_SECRET = 'si_admin_secret_test_77';
+      const unauthHttp = await fetch(`${baseUrl}/api/admin/supplier-intelligence?q=ChatGPT`);
+      assert.strictEqual(unauthHttp.status, 401, 'Admin supplier intelligence endpoint must reject unauthenticated requests');
+
+      const authHttp = await fetch(`${baseUrl}/api/admin/supplier-intelligence?q=ChatGPT`, {
+        headers: { Authorization: 'Bearer si_admin_secret_test_77' },
+      });
+      assert.strictEqual(authHttp.status, 200);
+      const httpJson = await authHttp.json() as any;
+      assert.ok(httpJson.summary.totalMasterMatches >= 1);
+      const httpGpt = httpJson.masterProducts.find((m: any) => m.masterProduct.id === masterProdId);
+      assert.ok(httpGpt);
+      assert.strictEqual(httpGpt.primarySupplier.supplierId, 'aitoolshop');
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      if (origAdminSecret === undefined) delete process.env.ADMIN_API_SECRET;
+      else process.env.ADMIN_API_SECRET = origAdminSecret;
+
+      await supplierService.setSupplierFlag('aitoolshop', 'routing_enabled', true, adminId).catch(() => {});
+      await supplierService.setSupplierFlag('nystore', 'is_enabled', false, adminId).catch(() => {});
+      await supplierService.setSupplierFlag('nystore', 'routing_enabled', false, adminId).catch(() => {});
+      await supplierService.setSupplierFlag('nystore', 'ordering_enabled', false, adminId).catch(() => {});
+      await supplierService.setSupplierFlag('cupponshub', 'is_enabled', false, adminId).catch(() => {});
+
+      await db.query('DELETE FROM product_supplier_mappings WHERE master_product_id IN ($1, $2)', [masterProdId, netflixProdId]).catch(() => {});
+      await db.query('DELETE FROM master_products WHERE id IN ($1, $2)', [masterProdId, netflixProdId]).catch(() => {});
+      await db.query('DELETE FROM supplier_catalog_mirror WHERE supplier_id = ANY($1)', [['aitoolshop', 'nystore', 'cupponshub', 'zfour', futureSupId]]).catch(() => {});
+      await db.query('DELETE FROM supplier_products WHERE id IN ($1, $2)', [masterProdId, netflixProdId]).catch(() => {});
+      await db.query('DELETE FROM suppliers WHERE id = $1', [futureSupId]).catch(() => {});
+      await redis.del('supplier_ctrl:list').catch(() => {});
+      await supplierEcosystemService.invalidateAvailabilityCache().catch(() => {});
     }
   });
 
