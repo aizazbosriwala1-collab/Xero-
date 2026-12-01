@@ -10075,7 +10075,14 @@ export async function runComprehensiveTests() {
       });
 
       let trackStage = 0;
-      supplierService.setFetchOverride(async (url: string) => {
+      supplierService.setFetchOverride(async (url: string, init?: RequestInit) => {
+        const hdrs = (init?.headers || {}) as Record<string, string>;
+        if (hdrs['Authorization'] || hdrs['authorization'] || hdrs['X-API-Key'] !== 'zf_api_key_c21') {
+          return new Response(
+            JSON.stringify({ success: false, error: { code: 'missing_api_key', message: 'X-API-Key header is required.' } }),
+            { status: 401 }
+          );
+        }
         if (url.includes('mock-zfour.local/v1/balance')) {
           return new Response(JSON.stringify({ balance_usdt: '65.0000', currency: 'USDT' }), { status: 200 });
         }
@@ -10398,7 +10405,14 @@ export async function runComprehensiveTests() {
         apiKey: 'zf_edge_key',
       });
 
-      supplierService.setFetchOverride(async (url: string) => {
+      supplierService.setFetchOverride(async (url: string, init?: RequestInit) => {
+        const hdrs = (init?.headers || {}) as Record<string, string>;
+        if (hdrs['Authorization'] || hdrs['authorization'] || hdrs['X-API-Key'] !== 'zf_edge_key') {
+          return new Response(
+            JSON.stringify({ success: false, error: { code: 'missing_api_key', message: 'X-API-Key header is required.' } }),
+            { status: 401 }
+          );
+        }
         if (url.endsWith('/v1/balance')) {
           return new Response(JSON.stringify({ balance: { available: '$92.75 USDT' } }), { status: 200 });
         }

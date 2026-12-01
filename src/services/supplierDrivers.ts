@@ -3473,6 +3473,18 @@ export class ZFourDriver extends BaseExternalResellerDriver {
   public readonly displayName = 'ZFour';
   protected readonly envPrefix = 'ZFOUR';
 
+  protected override buildHeaders(ctx: DriverContext, extra?: Record<string, string>): Record<string, string> {
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      ...(extra || {}),
+    };
+    if (ctx.apiKey) {
+      headers['X-API-Key'] = ctx.apiKey.trim();
+    }
+    return headers;
+  }
+
   protected override getRecoveryCheckTitle(): string {
     return 'Order Tracking (GET /orders/lookup & /track)';
   }
