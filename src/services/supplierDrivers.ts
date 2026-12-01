@@ -1796,14 +1796,481 @@ export class VenteBotDriver extends BaseExternalResellerDriver {
 
 /**
  * Live External Supplier Driver: NyStore
- * Supports: Balance Check, Catalog Sync, Quote, Purchase,
- * Inbound Webhook Support (HMAC-SHA256 / secret verification + reconciliation),
- * Proof Files normalization into encrypted delivery evidence, Order Recovery, Health & Diagnostics.
+ * Official API Contract (https://nystoreofficial.shop):
+ * - Auth Header: X-API-Key: <your key>
+ * - GET  /api/v1/me          (Balance & Account Health)
+ * - GET  /api/v1/products    (Catalog Sync & Catalog-Derived Quote)
+ * - POST /api/v1/order       (Purchase)
+ * - GET  /api/v1/orders      (Order Recovery List Lookup)
+ * - GET  /api/v1/order/{id}  (Direct Order Recovery by ID)
+ * - GET  /api/v1/stats       (Reseller Stats Diagnostic)
+ * Also supports inbound webhooks (HMAC-SHA256 / secret verification) and proof file normalization.
  */
 export class NyStoreDriver extends BaseExternalResellerDriver {
   public readonly driverKey = 'nystore';
   public readonly displayName = 'NyStore';
   protected readonly envPrefix = 'NYSTORE';
+
+  /**
+   * Normalize NyStore base URL so whether NYSTORE_BASE_URL is configured as
+   * https://nystoreofficial.shop, https://nystoreofficial.shop/, or https://nystoreofficial.shop/api/v1,
+   * all requests cleanly target {origin}/api/v1/... without duplicate prefixes.
+   */
+  public static resolveApiBaseUrl(rawBaseUrl: string): string {
+    const clean = String(rawBaseUrl || '').trim().replace(/\/+$/, '');
+    if (!clean) return '';
+    if (/\/api\/v1$/i.test(clean)) {
+      return clean;
+    }
+    const stripped = clean.replace(/\/api$/i, '').replace(/\/v1$/i, '');
+    return `${stripped}/api/v1`;
+  }
+
+  private withApiV1Base(ctx: DriverContext): DriverContext {
+    return {
+      ...ctx,
+      baseUrl: NyStoreDriver.resolveApiBaseUrl(ctx.baseUrl),
+    };
+  }
+
+  protected override buildHeaders(ctx: DriverContext, extra?: Record<string, string>): Record<string, string> {
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      ...(extra || {}),
+    };
+    if (ctx.apiKey) {
+      headers['X-API-Key'] = ctx.apiKey;
+    }
+    return headers;
+  }
+
+  protected override normalizeRawProduct(p: any): SupplierRawProduct {
+    const base = super.normalizeRawProduct(p);
+    const cost =
+      p?.your_cost ??
+      p?.reseller_price ??
+      p?.reseller_cost ??
+      p?.wholesale_price ??
+      p?.unit_price ??
+      p?.cost_usdt ??
+      p?.cost ??
+      p?.price_usdt ??
+      p?.price ??
+      base.your_cost ??
+      0;
+    const rawStockCandidate =
+      p?.stock ??
+      p?.stock_quantity ??
+      p?.stock_count ??
+      p?.available_stock ??
+      p?.available_quantity ??
+      p?.qty ??
+      p?.quantity;
+    const hasExplicitNumericStock =
+      rawStockCandidate !== undefined &&
+      rawStockCandidate !== null &&
+      String(rawStockCandidate).trim() !== '' &&
+      Number.isFinite(Number(rawStockCandidate));
+    const stock = hasExplicitNumericStock ? Number(rawStockCandidate) : base.stock ?? 0;
+    const explicitAvailableFlag = p?.in_stock === true || p?.available === true;
+    const isUnlimited =
+      Boolean(p?.is_unlimited ?? p?.unlimited) ||
+      stock > 1000 ||
+      (!hasExplicitNumericStock && explicitAvailableFlag);
+
+    return {
+      ...base,
+      your_cost: cost,
+      price_usdt: p?.price_usdt ?? p?.price ?? cost,
+      stock,
+      stock_quantity: stock,
+      is_unlimited: isUnlimited,
+    };
+  }
+
+  protected override getRecoveryCheckTitle(): string {
+    return 'Order Recovery (GET /api/v1/orders & /api/v1/order/{id})';
+  }
+
+  public override async balanceCheck(ctx: DriverContext): Promise<DriverBalanceResult> {
+    const started = Date.now();
+    const readiness = this.hasCredentialsAndEndpoint(ctx);
+    if (!readiness.ready) {
+      return {
+        ok: false,
+        currency: 'USDT',
+        latencyMs: Date.now() - started,
+        error: readiness.reason,
+        integrated: true,
+      };
+    }
+
+    const apiCtx = this.withApiV1Base(ctx);
+    try {
+      const res = await this.doFetch(
+        apiCtx,
+        '/me',
+        { method: 'GET', headers: this.buildHeaders(apiCtx) },
+        8000
+      );
+      const rawText = await res.text();
+      let data: any = null;
+      try {
+        data = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        data = null;
+      }
+
+      if (!res.ok) {
+        return {
+          ok: false,
+          currency: 'USDT',
+          latencyMs: Date.now() - started,
+          error: data?.message || data?.error || `HTTP ${res.status}`,
+          integrated: true,
+        };
+      }
+      if (!data || typeof data !== 'object' || Array.isArray(data) || data.success === false) {
+        return {
+          ok: false,
+          currency: 'USDT',
+          latencyMs: Date.now() - started,
+          error: data?.message || data?.error || 'MALFORMED_JSON',
+          integrated: true,
+        };
+      }
+
+      const unwrapped = unwrapEnvelope(data);
+      const containers = [
+        unwrapped,
+        data,
+        data.user,
+        data.account,
+        data.me,
+        data.reseller,
+        data.wallet,
+        data.profile,
+        data.data?.user,
+        data.data?.account,
+        data.data?.wallet,
+        data.data?.reseller,
+      ].filter((c): c is Record<string, any> => Boolean(c && typeof c === 'object' && !Array.isArray(c)));
+
+      const balanceKeys = [
+        'balance',
+        'balance_usdt',
+        'available_balance',
+        'available',
+        'wallet_balance',
+        'credits',
+        'credit',
+        'funds',
+      ];
+
+      let rawBal: unknown = undefined;
+      let currency = 'USDT';
+      for (const c of containers) {
+        if (typeof c.currency === 'string' && c.currency.trim()) {
+          currency = c.currency.trim();
+        }
+        if (rawBal === undefined) {
+          for (const key of balanceKeys) {
+            if (c[key] !== undefined && c[key] !== null && String(c[key]).trim() !== '') {
+              rawBal = c[key];
+              break;
+            }
+          }
+        }
+      }
+
+      const balance = parseSafeDecimal(rawBal ?? 0, 0);
+      return {
+        ok: true,
+        balanceUsdt: balance.toFixed(4),
+        currency,
+        latencyMs: Date.now() - started,
+        integrated: true,
+      };
+    } catch (err: any) {
+      return {
+        ok: false,
+        currency: 'USDT',
+        latencyMs: Date.now() - started,
+        error: err?.message || 'NETWORK_ERROR',
+        integrated: true,
+      };
+    }
+  }
+
+  public override async catalogSync(ctx: DriverContext): Promise<DriverCatalogResult> {
+    return await super.catalogSync(this.withApiV1Base(ctx));
+  }
+
+  /**
+   * NyStore official API does not expose a separate /quote endpoint.
+   * Derive quotes directly from GET /api/v1/products (LIVE_CATALOG).
+   */
+  public override async quote(
+    ctx: DriverContext,
+    params: { supplierProductId: string | number; quantity: number }
+  ): Promise<DriverQuoteResult> {
+    const started = Date.now();
+    const pid = String(params.supplierProductId);
+    const qty = Math.max(1, Math.floor(params.quantity || 1));
+    const readiness = this.hasCredentialsAndEndpoint(ctx);
+    if (!readiness.ready) {
+      return {
+        ok: false,
+        supplierProductId: pid,
+        quantity: qty,
+        currency: 'USDT',
+        inStock: false,
+        latencyMs: Date.now() - started,
+        source: 'UNAVAILABLE',
+        error: readiness.reason,
+        integrated: true,
+      };
+    }
+
+    const cat = await this.catalogSync(ctx);
+    if (!cat.ok) {
+      return {
+        ok: false,
+        supplierProductId: pid,
+        quantity: qty,
+        currency: 'USDT',
+        inStock: false,
+        latencyMs: Date.now() - started,
+        source: 'UNAVAILABLE',
+        error: cat.error,
+        integrated: true,
+      };
+    }
+
+    const found = cat.products.find(p => String(p.id) === pid);
+    if (!found) {
+      return {
+        ok: false,
+        supplierProductId: pid,
+        quantity: qty,
+        currency: 'USDT',
+        inStock: false,
+        latencyMs: Date.now() - started,
+        source: 'LIVE_CATALOG',
+        error: `Product not listed in ${this.displayName} catalog`,
+        integrated: true,
+      };
+    }
+
+    const unitCost = parseSafeDecimal(found.your_cost ?? found.price_usdt ?? 0, 0);
+    const stock = Number(found.stock ?? found.stock_quantity ?? 0);
+    const isUnlimited = Boolean(found.is_unlimited || stock > 1000);
+    return {
+      ok: true,
+      supplierProductId: pid,
+      quantity: qty,
+      unitCostUsdt: unitCost.toFixed(4),
+      totalCostUsdt: unitCost.times(qty).toFixed(4),
+      currency: 'USDT',
+      inStock: isUnlimited || stock >= qty,
+      availableStock: Number.isFinite(stock) ? stock : 0,
+      isUnlimited,
+      latencyMs: Date.now() - started,
+      source: 'LIVE_CATALOG',
+      integrated: true,
+    };
+  }
+
+  public override async purchase(ctx: DriverContext, payload: SupplierOrderPayload): Promise<SupplierOrderResponse> {
+    return await super.purchase(this.withApiV1Base(ctx), payload);
+  }
+
+  public override async orderRecovery(
+    ctx: DriverContext,
+    params: { supplierOrderRef?: string | null; idempotencyKey?: string | null }
+  ): Promise<SupplierOrderLookupResult> {
+    const readiness = this.hasCredentialsAndEndpoint(ctx);
+    if (!readiness.ready) {
+      return {
+        ok: false,
+        found: false,
+        httpStatus: 0,
+        lookupMethod: 'NONE',
+        status: 'error',
+        delivered_items: [],
+        error_code: !ctx.apiKey ? 'INVALID_API_KEY' : 'NOT_INTEGRATED',
+        message: readiness.reason,
+      };
+    }
+
+    const cleanRef = params.supplierOrderRef?.trim() || '';
+    const cleanKey = params.idempotencyKey?.trim() || '';
+    if (!cleanRef && !cleanKey) {
+      return {
+        ok: false,
+        found: false,
+        httpStatus: 0,
+        lookupMethod: 'NONE',
+        status: 'error',
+        delivered_items: [],
+        error_code: 'EMPTY_LOOKUP_KEY',
+        message: 'No order_ref or idempotency_key supplied for NyStore recovery lookup.',
+      };
+    }
+
+    const apiCtx = this.withApiV1Base(ctx);
+
+    // 1. Direct lookup via official GET /api/v1/order/{id} when supplier order ID/ref is known
+    if (cleanRef) {
+      try {
+        const refRes = await this.doFetch(
+          apiCtx,
+          `/order/${encodeURIComponent(cleanRef)}`,
+          { method: 'GET', headers: this.buildHeaders(apiCtx) },
+          10000
+        );
+        const rawText = await refRes.text();
+        let data: any = null;
+        try {
+          data = rawText ? JSON.parse(rawText) : null;
+        } catch {
+          data = null;
+        }
+
+        if (refRes.ok && data && typeof data === 'object' && !Array.isArray(data)) {
+          const parsed = this.parseLookupJsonPayload(data, refRes.status, 'GET_ORDER_BY_REF', params);
+          if (parsed.found || !cleanKey) {
+            return parsed;
+          }
+        } else if (refRes.status !== 404) {
+          return {
+            ok: false,
+            found: false,
+            httpStatus: refRes.status,
+            lookupMethod: 'GET_ORDER_BY_REF',
+            status: 'error',
+            delivered_items: [],
+            error_code: data?.error_code || `HTTP_${refRes.status}`,
+            message: data?.message || data?.error || `NyStore GET /api/v1/order/${cleanRef} returned HTTP ${refRes.status}`,
+            raw: data || undefined,
+          };
+        }
+      } catch (err: any) {
+        if (!cleanKey) {
+          return {
+            ok: false,
+            found: false,
+            httpStatus: 0,
+            lookupMethod: 'GET_ORDER_BY_REF',
+            status: 'error',
+            delivered_items: [],
+            error_code: 'NETWORK_ERROR',
+            message: err?.message || 'NyStore GET /api/v1/order/{id} network error/timeout',
+          };
+        }
+      }
+    }
+
+    // 2. List & match via official GET /api/v1/orders
+    try {
+      const listRes = await this.doFetch(
+        apiCtx,
+        '/orders',
+        { method: 'GET', headers: this.buildHeaders(apiCtx) },
+        10000
+      );
+      const rawText = await listRes.text();
+      let data: any = null;
+      try {
+        data = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        data = null;
+      }
+
+      if (!listRes.ok) {
+        return {
+          ok: false,
+          found: false,
+          httpStatus: listRes.status,
+          lookupMethod: 'GET_ORDERS_BY_KEY',
+          status: 'error',
+          delivered_items: [],
+          error_code: data?.error_code || `HTTP_${listRes.status}`,
+          message: data?.message || data?.error || `NyStore GET /api/v1/orders returned HTTP ${listRes.status}`,
+          raw: data || undefined,
+        };
+      }
+
+      if (!data || typeof data !== 'object' || data.success === false) {
+        return {
+          ok: false,
+          found: false,
+          httpStatus: listRes.status,
+          lookupMethod: 'GET_ORDERS_BY_KEY',
+          status: 'error',
+          delivered_items: [],
+          error_code: 'MALFORMED_JSON',
+          message: data?.message || 'NyStore GET /api/v1/orders returned malformed JSON response.',
+        };
+      }
+
+      const ordersArr: any[] = Array.isArray(data)
+        ? data
+        : Array.isArray(data.orders)
+          ? data.orders
+          : Array.isArray(data.data)
+            ? data.data
+            : Array.isArray(data.data?.orders)
+              ? data.data.orders
+              : Array.isArray(data.data?.items)
+                ? data.data.items
+                : Array.isArray(data.result?.orders)
+                  ? data.result.orders
+                  : Array.isArray(data.items)
+                    ? data.items
+                    : [];
+
+      const matched = ordersArr.find((ord: any) => {
+        if (!ord || typeof ord !== 'object') return false;
+        const candidatesRef = [ord.id, ord.order_id, ord.orderId, ord.order_ref, ord.ref, ord.reference]
+          .filter(v => v !== undefined && v !== null)
+          .map(v => String(v).trim());
+        const candidatesKey = [ord.idempotency_key, ord.idempotencyKey, ord.client_order_id, ord.external_id, ord.reference]
+          .filter(v => v !== undefined && v !== null)
+          .map(v => String(v).trim());
+        if (cleanRef && candidatesRef.includes(cleanRef)) return true;
+        if (cleanKey && candidatesKey.includes(cleanKey)) return true;
+        return false;
+      });
+
+      if (matched) {
+        return this.parseLookupJsonPayload(matched, listRes.status, 'GET_ORDERS_BY_KEY', params);
+      }
+
+      return {
+        ok: true,
+        found: false,
+        httpStatus: listRes.status,
+        lookupMethod: 'GET_ORDERS_BY_KEY',
+        status: 'not_found',
+        delivered_items: [],
+        error_code: 'ORDER_NOT_FOUND',
+        message: 'Order not found in NyStore GET /api/v1/orders',
+      };
+    } catch (err: any) {
+      return {
+        ok: false,
+        found: false,
+        httpStatus: 0,
+        lookupMethod: 'GET_ORDERS_BY_KEY',
+        status: 'error',
+        delivered_items: [],
+        error_code: 'NETWORK_ERROR',
+        message: err?.message || 'NyStore GET /api/v1/orders network error/timeout',
+      };
+    }
+  }
 
   public static verifyWebhookSignature(params: {
     rawBody: string;
@@ -1950,29 +2417,45 @@ export class NyStoreDriver extends BaseExternalResellerDriver {
     };
   }
 
-  protected override async fallbackOrderRecovery(
-    ctx: DriverContext,
-    params: { supplierOrderRef?: string | null; idempotencyKey?: string | null }
-  ): Promise<SupplierOrderLookupResult | null> {
-    if (!params.supplierOrderRef || !params.supplierOrderRef.trim()) return null;
-    try {
-      const refRes = await this.doFetch(
-        ctx,
-        `/order/${encodeURIComponent(params.supplierOrderRef.trim())}`,
-        { method: 'GET', headers: this.buildHeaders(ctx) },
-        10000
-      );
-      if (refRes.status === 404) return null;
-      const data = await refRes.json().catch(() => null);
-      if (!refRes.ok || !data || typeof data !== 'object') return null;
-      return this.parseLookupJsonPayload(data, refRes.status, 'GET_ORDER_BY_REF', params);
-    } catch {
-      return null;
-    }
-  }
-
   protected override async getExtraDiagnosticChecks(ctx: DriverContext) {
+    const apiCtx = this.withApiV1Base(ctx);
+    let statsCheck: { name: string; ok: boolean; detail: string };
+    try {
+      const res = await this.doFetch(
+        apiCtx,
+        '/stats',
+        { method: 'GET', headers: this.buildHeaders(apiCtx) },
+        8000
+      );
+      const data: any = await res.json().catch(() => null);
+      if (res.ok && data && typeof data === 'object' && data.success !== false) {
+        const rec = unwrapEnvelope(data);
+        const totalOrders = rec.total_orders ?? rec.orders_count ?? rec.orders;
+        statsCheck = {
+          name: 'Stats API (GET /api/v1/stats)',
+          ok: true,
+          detail:
+            totalOrders !== undefined && totalOrders !== null
+              ? `Reachable (HTTP ${res.status}, orders=${totalOrders})`
+              : `Reachable (HTTP ${res.status})`,
+        };
+      } else {
+        statsCheck = {
+          name: 'Stats API (GET /api/v1/stats)',
+          ok: false,
+          detail: data?.message || data?.error || `HTTP ${res.status}`,
+        };
+      }
+    } catch (err: any) {
+      statsCheck = {
+        name: 'Stats API (GET /api/v1/stats)',
+        ok: false,
+        detail: err?.message || 'NETWORK_ERROR',
+      };
+    }
+
     return [
+      statsCheck,
       {
         name: 'Webhook Endpoint Support',
         ok: true,

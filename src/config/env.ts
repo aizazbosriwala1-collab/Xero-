@@ -4,7 +4,7 @@ dotenv.config();
 export const OFFICIAL_AITOOLSHOP_DOC_BASE_URL = 'https://bot.aitoolifystudio.io/api/reseller/v1';
 export const DEFAULT_AITOOLSHOP_BASE_URL = 'https://aitoolshop.aitoolifystudio.io/api/reseller/v1';
 export const DEFAULT_VENTEBOT_BASE_URL = 'https://api.ventebot.example/v1';
-export const DEFAULT_NYSTORE_BASE_URL = 'https://api.nystore.example/v1';
+export const DEFAULT_NYSTORE_BASE_URL = 'https://nystoreofficial.shop';
 export const DEFAULT_CUPPONSHUB_BASE_URL = 'https://api.cupponshub.example/v1';
 export const DEFAULT_ZFOUR_BASE_URL = 'https://api.zfour.example/v1';
 

@@ -9569,66 +9569,84 @@ export async function runComprehensiveTests() {
 
       supplierService.setTestApiKey('mock_primary_key_c21');
       supplierService.setTestNyStoreConfig({
-        baseUrl: 'https://mock-nystore.local/v1',
+        baseUrl: 'https://nystoreofficial.shop',
         apiKey: 'ny_api_secret_c21',
         webhookSecret,
       });
 
+      // Verify base URL normalization across root, trailing slash, /api, and /api/v1
+      assert.strictEqual(NyStoreDriver.resolveApiBaseUrl('https://nystoreofficial.shop'), 'https://nystoreofficial.shop/api/v1');
+      assert.strictEqual(NyStoreDriver.resolveApiBaseUrl('https://nystoreofficial.shop/'), 'https://nystoreofficial.shop/api/v1');
+      assert.strictEqual(NyStoreDriver.resolveApiBaseUrl('https://nystoreofficial.shop/api/v1'), 'https://nystoreofficial.shop/api/v1');
+      assert.strictEqual(NyStoreDriver.resolveApiBaseUrl('https://nystoreofficial.shop/api/v1/'), 'https://nystoreofficial.shop/api/v1');
+
       let nystorePurchaseCount = 0;
-      supplierService.setFetchOverride(async (url: string) => {
-        if (url.includes('mock-nystore.local/v1/balance')) {
-          return new Response(JSON.stringify({ balance_usdt: '18.2500', currency: 'USDT' }), { status: 200 });
-        }
-        if (url.includes('mock-nystore.local/v1/products')) {
-          return new Response(JSON.stringify({
-            products: [
-              { id: 'ny_sku_design_1', name: 'C21 Design Pro License', your_cost: '3.0000', stock: 15 },
-            ],
-          }), { status: 200 });
-        }
-        if (url.includes('mock-nystore.local/v1/quote')) {
-          return new Response(JSON.stringify({
-            product_id: 'ny_sku_design_1',
-            unit_cost: '3.0000',
-            total_cost: '3.0000',
-            available_stock: 15,
-            in_stock: true,
-          }), { status: 200 });
-        }
-        if (url.includes('mock-nystore.local/v1/order') && !url.includes('/orders/')) {
-          nystorePurchaseCount++;
-          if (nystorePurchaseCount === 1) {
+      const calledNyStoreUrls: string[] = [];
+      supplierService.setFetchOverride(async (url: string, init?: RequestInit) => {
+        if (url.startsWith('https://nystoreofficial.shop/')) {
+          calledNyStoreUrls.push(url);
+          const hdrs = (init?.headers || {}) as Record<string, string>;
+          assert.strictEqual(hdrs['X-API-Key'], 'ny_api_secret_c21', `NyStore request ${url} must send X-API-Key header`);
+          assert.strictEqual(hdrs['Authorization'], undefined, `NyStore request ${url} must use X-API-Key, not Bearer`);
+
+          if (url === 'https://nystoreofficial.shop/api/v1/me') {
+            return new Response(JSON.stringify({ id: 42, username: 'masterxero', balance: '18.2500', currency: 'USDT' }), { status: 200 });
+          }
+          if (url === 'https://nystoreofficial.shop/api/v1/products') {
             return new Response(JSON.stringify({
-              success: true,
-              status: 'completed',
-              order_ref: 'ny_ord_1001',
-              delivered_items: ['NY-CREDENTIAL-KEY-1'],
-              proof_files: [{ filename: 'activation.png', url: 'https://proof.cdn.local/activation_1001.png' }],
+              products: [
+                { id: 'ny_sku_design_1', name: 'C21 Design Pro License', price: '3.0000', stock: 15 },
+              ],
             }), { status: 200 });
           }
-          // Second order returns async in_progress -> reconciled by webhook!
-          return new Response(JSON.stringify({
-            success: true,
-            status: 'in_progress',
-            order_ref: 'ny_ord_webhook_2002',
-          }), { status: 200 });
-        }
-        if (url.includes('mock-nystore.local/v1/orders/lookup')) {
-          if (url.includes('__diag_nonexistent_probe__')) {
-            return new Response(JSON.stringify({ found: false, status: 'not_found' }), { status: 404 });
+          if (url === 'https://nystoreofficial.shop/api/v1/order' && init?.method === 'POST') {
+            nystorePurchaseCount++;
+            if (nystorePurchaseCount === 1) {
+              return new Response(JSON.stringify({
+                success: true,
+                status: 'completed',
+                order_ref: 'ny_ord_1001',
+                delivered_items: ['NY-CREDENTIAL-KEY-1'],
+                proof_files: [{ filename: 'activation.png', url: 'https://proof.cdn.local/activation_1001.png' }],
+              }), { status: 200 });
+            }
+            // Second order returns async in_progress -> reconciled by webhook!
+            return new Response(JSON.stringify({
+              success: true,
+              status: 'in_progress',
+              order_ref: 'ny_ord_webhook_2002',
+            }), { status: 200 });
           }
-          return new Response(JSON.stringify({
-            status: 'completed',
-            order_ref: 'ny_ord_rec_1',
-            delivered_items: ['NY-REC-KEY'],
-            proof_files: ['https://proof.cdn.local/rec_proof.pdf'],
-          }), { status: 200 });
+          if (url === 'https://nystoreofficial.shop/api/v1/order/ny_ord_rec_1' && init?.method === 'GET') {
+            return new Response(JSON.stringify({
+              status: 'completed',
+              id: 'ny_ord_rec_1',
+              delivered_items: ['NY-REC-KEY'],
+              proof_files: ['https://proof.cdn.local/rec_proof.pdf'],
+            }), { status: 200 });
+          }
+          if (url === 'https://nystoreofficial.shop/api/v1/orders' && init?.method === 'GET') {
+            return new Response(JSON.stringify({
+              orders: [
+                {
+                  id: 'ny_ord_list_9',
+                  idempotency_key: 'idem_ny_list_9',
+                  status: 'completed',
+                  delivered_items: ['NY-LIST-REC-KEY'],
+                },
+              ],
+            }), { status: 200 });
+          }
+          if (url === 'https://nystoreofficial.shop/api/v1/stats' && init?.method === 'GET') {
+            return new Response(JSON.stringify({ total_orders: 12, total_spent: '54.00' }), { status: 200 });
+          }
+          return new Response(JSON.stringify({ error: 'Not Found' }), { status: 404 });
         }
         // Simulate Primary AiToolShop OUT_OF_STOCK to verify failover to Backup 1 = NyStore!
         return new Response(JSON.stringify({ success: false, error_code: 'OUT_OF_STOCK', message: 'Primary depleted' }), { status: 400 });
       });
 
-      // 1) Balance, Catalog Sync, Quote, Low Balance alert check
+      // 1) Balance (GET /api/v1/me), Catalog Sync (GET /api/v1/products), Catalog-Derived Quote (no /quote 404)
       const bal = await supplierService.checkSupplierBalanceViaDriver('nystore');
       assert.strictEqual(bal.ok, true);
       assert.strictEqual(bal.balanceUsdt, '18.2500');
@@ -9637,9 +9655,26 @@ export async function runComprehensiveTests() {
       assert.strictEqual(sync.ok, true);
       assert.strictEqual(sync.totalCount, 1);
 
-      const quote = await supplierService.quoteProductViaDriver('nystore', 'ny_sku_design_1', 1);
+      const quote = await supplierService.quoteProductViaDriver('nystore', 'ny_sku_design_1', 2);
       assert.strictEqual(quote.ok, true);
+      assert.strictEqual(quote.source, 'LIVE_CATALOG');
       assert.strictEqual(quote.unitCostUsdt, '3.0000');
+      assert.strictEqual(quote.totalCostUsdt, '6.0000');
+      assert.ok(!calledNyStoreUrls.some(u => u.includes('/quote')), 'NyStore quote must derive from /api/v1/products without hitting non-existent /quote');
+
+      // Direct order recovery via GET /api/v1/order/{id} and list recovery via GET /api/v1/orders
+      const recById = await supplierService.lookupOrderReadOnly({ supplierId: 'nystore', supplierOrderRef: 'ny_ord_rec_1' });
+      assert.strictEqual(recById.ok, true);
+      assert.strictEqual(recById.found, true);
+      assert.strictEqual(recById.lookupMethod, 'GET_ORDER_BY_REF');
+      assert.ok(recById.delivered_items.includes('NY-REC-KEY'));
+      assert.ok(recById.delivered_items.some(i => i.includes('rec_proof.pdf')));
+
+      const recByList = await supplierService.lookupOrderReadOnly({ supplierId: 'nystore', idempotencyKey: 'idem_ny_list_9' });
+      assert.strictEqual(recByList.ok, true);
+      assert.strictEqual(recByList.found, true);
+      assert.strictEqual(recByList.lookupMethod, 'GET_ORDERS_BY_KEY');
+      assert.ok(recByList.delivered_items.includes('NY-LIST-REC-KEY'));
 
       // 2) Failover routing: Primary AiToolShop OUT_OF_STOCK -> Backup 1 (NyStore) delivers credentials + proof_files!
       await supplierEcosystemService.assignMappingSlot(
@@ -9720,11 +9755,12 @@ export async function runComprehensiveTests() {
       assert.strictEqual(webhookReplay.payload.status, 'COMPLETED');
       assert.strictEqual((await walletService.getBalance(custId)).balance.toFixed(4), balBeforeReplay.toFixed(4));
 
-      // 4) Order Recovery + Health + Diagnostics (including Webhook & Proof checks)
+      // 4) Order Recovery + Health + Diagnostics (including Stats, Webhook & Proof checks)
       const ctxCheck = await supplierService.runSupplierHealthCheck('nystore');
       assert.strictEqual(ctxCheck.ok, true);
       const diag = await supplierService.runSupplierDriverDiagnostics('nystore');
       assert.strictEqual(diag.ok, true);
+      assert.ok(diag.checks.some(c => c.name === 'Stats API (GET /api/v1/stats)' && c.ok));
       assert.ok(diag.checks.some(c => c.name === 'Webhook Endpoint Support' && c.ok));
       assert.ok(diag.checks.some(c => c.name === 'Proof Files Normalization' && c.ok));
 
