@@ -49,9 +49,31 @@ export interface RateLimitCheckResult {
 
 export class PartnerApiService {
   private rateBuckets = new Map<string, { minuteBucket: number; count: number }>();
+  private schemaVerified = false;
 
   public getCurrentUtcDay(): string {
     return new Date().toISOString().slice(0, 10);
+  }
+
+  public async ensureSchemaColumns(): Promise<void> {
+    if (this.schemaVerified) return;
+    const alterStatements = [
+      `ALTER TABLE api_clients ADD COLUMN IF NOT EXISTS key_prefix VARCHAR(32)`,
+      `ALTER TABLE api_clients ADD COLUMN IF NOT EXISTS rate_limit_per_min INT NOT NULL DEFAULT 120`,
+      `ALTER TABLE api_clients ADD COLUMN IF NOT EXISTS requests_today INT NOT NULL DEFAULT 0`,
+      `ALTER TABLE api_clients ADD COLUMN IF NOT EXISTS total_requests INT NOT NULL DEFAULT 0`,
+      `ALTER TABLE api_clients ADD COLUMN IF NOT EXISTS orders_today INT NOT NULL DEFAULT 0`,
+      `ALTER TABLE api_clients ADD COLUMN IF NOT EXISTS total_orders INT NOT NULL DEFAULT 0`,
+      `ALTER TABLE api_clients ADD COLUMN IF NOT EXISTS revenue_today_usdt NUMERIC(18, 4) NOT NULL DEFAULT 0`,
+      `ALTER TABLE api_clients ADD COLUMN IF NOT EXISTS total_revenue_usdt NUMERIC(18, 4) NOT NULL DEFAULT 0`,
+      `ALTER TABLE api_clients ADD COLUMN IF NOT EXISTS metrics_day VARCHAR(16)`,
+      `ALTER TABLE api_clients ADD COLUMN IF NOT EXISTS rotated_at TIMESTAMP`,
+      `ALTER TABLE api_clients ADD COLUMN IF NOT EXISTS revoked_at TIMESTAMP`,
+    ];
+    for (const stmt of alterStatements) {
+      await db.query(stmt).catch(() => {});
+    }
+    this.schemaVerified = true;
   }
 
   /**
@@ -164,6 +186,7 @@ export class PartnerApiService {
         : String(910000000 + Math.floor(Math.random() * 80000000));
 
     const boundUserId = await this.ensureBoundPartnerUser(defaultUserId, cleanName);
+    await this.ensureSchemaColumns();
     const { rawKey, keyHash, keyPrefix } = this.generateRawPartnerKey();
     const scopesStr =
       Array.isArray(params.scopes) && params.scopes.length > 0
@@ -405,12 +428,14 @@ export class PartnerApiService {
   }
 
   public async getPartnerById(partnerId: string): Promise<PartnerApiClientDTO | null> {
+    await this.ensureSchemaColumns();
     const row = await db.queryRow<any>('SELECT * FROM api_clients WHERE id = $1', [partnerId]);
     if (!row) return null;
     return this.mapRowToDTO(row);
   }
 
   public async listPartners(): Promise<PartnerApiClientDTO[]> {
+    await this.ensureSchemaColumns();
     const res = await db.query<any>('SELECT * FROM api_clients ORDER BY created_at DESC');
     const currentDay = this.getCurrentUtcDay();
     return res.rows.map(r => this.mapRowToDTO(r, currentDay));

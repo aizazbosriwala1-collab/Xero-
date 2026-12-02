@@ -22,6 +22,7 @@ const MIGRATIONS: Array<{ version: number; name: string; filename: string }> = [
   { version: 9, name: '009_supplier_ecosystem', filename: '009_supplier_ecosystem.sql' },
   { version: 10, name: '010_pricing_center_analytics', filename: '010_pricing_center_analytics.sql' },
   { version: 11, name: '011_master_xero_v3', filename: '011_master_xero_v3.sql' },
+  { version: 12, name: '012_partner_api_schema_sync', filename: '012_partner_api_schema_sync.sql' },
 ];
 
 function readMigrationSql(filename: string): string {
