@@ -108,47 +108,587 @@ apiRouter.get(['/docs', '/api-docs'], (_req: Request, res: Response) => {
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>MASTER XERO API V1 — Developer Hub</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MASTER XERO API V1 — Documentation</title>
   <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; max-width: 900px; margin: 40px auto; padding: 0 20px; color: #111; line-height: 1.6; background: #0f172a; color: #f8fafc; }
-    h1, h2 { color: #38bdf8; }
-    a { color: #38bdf8; text-decoration: none; }
-    a:hover { text-decoration: underline; }
-    .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 24px; margin-bottom: 20px; }
-    code, pre { background: #090d16; padding: 2px 6px; border-radius: 6px; font-family: ui-monospace, monospace; color: #38bdf8; }
-    pre { padding: 16px; overflow-x: auto; }
-    .btn { display: inline-block; background: #2563eb; color: #fff; padding: 10px 18px; border-radius: 8px; font-weight: 600; margin-right: 10px; margin-bottom: 10px; }
-    .btn:hover { background: #1d4ed8; color: #fff; text-decoration: none; }
+    :root {
+      --bg: #090d16;
+      --card-bg: #111c30;
+      --border: #1e293b;
+      --accent: #38bdf8;
+      --accent-hover: #0ea5e9;
+      --text: #f8fafc;
+      --text-muted: #94a3b8;
+      --code-bg: #050811;
+      --get: #10b981;
+      --post: #6366f1;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: var(--bg); color: var(--text); line-height: 1.6; display: flex; min-height: 100vh; }
+    
+    /* Sidebar */
+    aside { width: 280px; background: var(--card-bg); border-right: 1px solid var(--border); position: fixed; top: 0; bottom: 0; left: 0; overflow-y: auto; padding: 24px; }
+    aside h2 { font-size: 16px; color: var(--accent); margin-bottom: 20px; letter-spacing: 0.5px; text-transform: uppercase; }
+    aside ul { list-style: none; }
+    aside li { margin-bottom: 10px; }
+    aside a { color: var(--text-muted); text-decoration: none; font-size: 14px; display: block; padding: 6px 10px; border-radius: 6px; transition: all 0.2s; }
+    aside a:hover { color: var(--text); background: rgba(56, 189, 248, 0.1); }
+    aside .section-title { font-size: 11px; text-transform: uppercase; color: #64748b; margin-top: 16px; margin-bottom: 6px; font-weight: 700; letter-spacing: 1px; }
+
+    /* Main Content */
+    main { margin-left: 280px; flex: 1; padding: 40px 60px; max-width: 1100px; }
+    h1 { font-size: 32px; font-weight: 800; color: #fff; margin-bottom: 16px; }
+    h2 { font-size: 22px; font-weight: 700; color: #fff; margin-top: 40px; margin-bottom: 16px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+    h3 { font-size: 18px; font-weight: 600; color: var(--accent); margin-top: 24px; margin-bottom: 12px; }
+    p { color: var(--text-muted); margin-bottom: 16px; font-size: 15px; }
+    
+    .card { background: var(--card-bg); border: 1px solid var(--border); border-radius: 12px; padding: 24px; margin-bottom: 24px; }
+    
+    .badge { display: inline-block; padding: 4px 8px; border-radius: 4px; font-size: 12px; font-weight: 700; font-family: ui-monospace, monospace; margin-right: 8px; }
+    .badge.get { background: rgba(16, 185, 129, 0.2); color: var(--get); border: 1px solid rgba(16, 185, 129, 0.4); }
+    .badge.post { background: rgba(99, 102, 241, 0.2); color: var(--post); border: 1px solid rgba(99, 102, 241, 0.4); }
+    
+    code { background: var(--code-bg); padding: 2px 6px; border-radius: 4px; font-family: ui-monospace, monospace; font-size: 13px; color: var(--accent); }
+    pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px; padding: 16px; overflow-x: auto; font-family: ui-monospace, monospace; font-size: 13px; color: #e2e8f0; margin-bottom: 16px; }
+    
+    table { width: 100%; border-collapse: collapse; margin-bottom: 16px; }
+    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); font-size: 14px; }
+    th { color: var(--text); font-weight: 600; }
+    td { color: var(--text-muted); }
+    
+    .btn { display: inline-block; background: var(--accent); color: #090d16; padding: 10px 18px; border-radius: 8px; font-weight: 700; text-decoration: none; margin-right: 10px; margin-bottom: 10px; transition: background 0.2s; }
+    .btn:hover { background: var(--accent-hover); }
+    
+    .suppliers-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin-bottom: 16px; }
+    .supplier-pill { background: var(--code-bg); border: 1px solid var(--border); padding: 10px; border-radius: 8px; text-align: center; font-weight: 600; font-size: 13px; color: #fff; }
+
+    @media (max-width: 900px) {
+      aside { display: none; }
+      main { margin-left: 0; padding: 20px; }
+    }
   </style>
 </head>
 <body>
-  <h1>⚡ MASTER XERO API V1 Platform Hub</h1>
-  <p>Welcome to the official developer gateway. MASTER XERO API V1 provides unified access to 500+ digital products, loss-proof pricing, and multi-supplier failover routing.</p>
-  
-  <div class="card">
-    <h2>Quick Links</h2>
-    <a class="btn" href="/swagger" target="_blank">🔌 OpenAPI / Swagger UI</a>
-    <a class="btn" href="/openapi.yaml" target="_blank">📄 Raw OpenAPI Spec (YAML)</a>
-    <a class="btn" href="/postman.json" target="_blank">📬 Postman Collection</a>
-    <a class="btn" href="https://t.me/" target="_blank">🤖 Telegram Bot Center</a>
-  </div>
 
-  <div class="card">
-    <h2>Core Endpoints Overview</h2>
+  <aside>
+    <h2>MASTER XERO API</h2>
+    <div class="section-title">Getting Started</div>
     <ul>
-      <li><code>GET /api/v1/categories</code> — List V3 store categories</li>
-      <li><code>GET /api/v1/products</code> — List product families and ordered plans</li>
-      <li><code>GET /api/v1/product/:id</code> — Single product plan detail</li>
-      <li><code>GET /api/v1/search?q=...</code> — Indexed multi-plan search</li>
-      <li><code>GET /api/v1/quote?productId=...&quantity=...</code> — Live price & stock quote</li>
-      <li><code>POST /api/v1/order</code> — Idempotent order execution & instant delivery</li>
-      <li><code>GET /api/v1/wallet</code> — USDT wallet balance & double-entry ledger history</li>
-      <li><code>GET /api/v1/stats</code> — Store catalog totals & Partner usage telemetry</li>
+      <li><a href="#intro">Overview</a></li>
+      <li><a href="#architecture">Architecture</a></li>
+      <li><a href="#auth">Authentication</a></li>
+      <li><a href="#baseurl">Base URL</a></li>
     </ul>
-  </div>
+    <div class="section-title">Endpoints</div>
+    <ul>
+      <li><a href="#get-categories">GET /categories</a></li>
+      <li><a href="#get-products">GET /products</a></li>
+      <li><a href="#get-product">GET /product/{id}</a></li>
+      <li><a href="#get-search">GET /search</a></li>
+      <li><a href="#get-quote">GET /quote</a></li>
+      <li><a href="#post-order">POST /order</a></li>
+      <li><a href="#get-order">GET /order/{id}</a></li>
+      <li><a href="#get-orders">GET /orders</a></li>
+      <li><a href="#get-wallet">GET /wallet</a></li>
+      <li><a href="#get-stats">GET /stats</a></li>
+    </ul>
+    <div class="section-title">Reference</div>
+    <ul>
+      <li><a href="#errors">Error Codes</a></li>
+      <li><a href="#ratelimits">Rate Limits</a></li>
+      <li><a href="#resources">Interactive Resources</a></li>
+    </ul>
+  </aside>
+
+  <main>
+    <section id="intro">
+      <h1>⚡ MASTER XERO API V1 Platform Hub</h1>
+      <p>MASTER XERO is a unified, loss-proof commerce API that aggregates tier-1 digital suppliers into a single lightning-fast integration gateway. Developers integrate only MASTER XERO with zero direct supplier coupling required.</p>
+      
+      <div class="suppliers-grid">
+        <div class="supplier-pill">AiToolShop ✅</div>
+        <div class="supplier-pill">NyStore ✅</div>
+        <div class="supplier-pill">Cuppon'sHub ✅</div>
+        <div class="supplier-pill">ZFour ✅</div>
+        <div class="supplier-pill">AIVault Hub ✅</div>
+      </div>
+    </section>
+
+    <section id="architecture">
+      <h2>Architecture & Integration Flow</h2>
+      <p>Your storefront or application communicates exclusively with MASTER XERO API. The core backend intelligently routes, executes, and fulfills orders across the redundant supplier network seamlessly.</p>
+      <pre>Website / Partner App
+   ↓
+MASTER XERO API V1
+   ↓
+MASTER XERO Core Backend
+   ↓
+Supplier Intelligence Router
+   ↓
+AiToolShop | NyStore | Cuppon'sHub | ZFour | AIVault Hub</pre>
+    </section>
+
+    <section id="auth">
+      <h2>Authentication</h2>
+      <p>All authenticated endpoints require your Partner API Key (generated securely inside the Telegram Bot via <code>🔑 Developer API</code>). Pass your key using either the header <code>X-API-Key</code> or HTTP Bearer authentication.</p>
+      <pre># Header Example
+X-API-Key: mx_live_9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c
+
+# Bearer Example
+Authorization: Bearer mx_live_9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c</pre>
+    </section>
+
+    <section id="baseurl">
+      <h2>Base URL</h2>
+      <p>All API requests should be made against the primary Railway production gateway:</p>
+      <pre>https://masterxero-production.up.railway.app/api/v1</pre>
+    </section>
+
+    <section id="endpoints">
+      <h2>API Endpoints</h2>
+
+      <!-- 1. Categories -->
+      <div class="card" id="get-categories">
+        <h3><span class="badge get">GET</span> /api/v1/categories</h3>
+        <p>Retrieve all active store categories (AI & Bots, Streaming, VPN & Security, Design & Creative, etc.).</p>
+        
+        <h4>cURL Example</h4>
+        <pre>curl -X GET "https://masterxero-production.up.railway.app/api/v1/categories" \\
+  -H "X-API-Key: mx_live_xxxxx"</pre>
+
+        <h4>Node.js Example</h4>
+        <pre>const res = await fetch('https://masterxero-production.up.railway.app/api/v1/categories', {
+  headers: { 'X-API-Key': 'mx_live_xxxxx' }
+});
+const data = await res.json();
+console.log(data);</pre>
+
+        <h4>Python Example</h4>
+        <pre>import requests
+res = requests.get(
+    "https://masterxero-production.up.railway.app/api/v1/categories",
+    headers={"X-API-Key": "mx_live_xxxxx"}
+)
+print(res.json())</pre>
+
+        <h4>Example JSON Response</h4>
+        <pre>{
+  "success": true,
+  "categories": [
+    { "id": "ai", "name": "🧠 AI & Bots", "count": 140 },
+    { "id": "streaming", "name": "🎬 Streaming", "count": 85 }
+  ]
+}</pre>
+      </div>
+
+      <!-- 2. Products -->
+      <div class="card" id="get-products">
+        <h3><span class="badge get">GET</span> /api/v1/products</h3>
+        <p>Retrieve all 500+ mirrored products organized into clean product families and ordered token/tier plans.</p>
+        
+        <h4>cURL Example</h4>
+        <pre>curl -X GET "https://masterxero-production.up.railway.app/api/v1/products" \\
+  -H "X-API-Key: mx_live_xxxxx"</pre>
+
+        <h4>Node.js Example</h4>
+        <pre>const res = await fetch('https://masterxero-production.up.railway.app/api/v1/products', {
+  headers: { 'X-API-Key': 'mx_live_xxxxx' }
+});
+const data = await res.json();</pre>
+
+        <h4>Python Example</h4>
+        <pre>import requests
+res = requests.get(
+    "https://masterxero-production.up.railway.app/api/v1/products",
+    headers={"X-API-Key": "mx_live_xxxxx"}
+)
+data = res.json()</pre>
+
+        <h4>Example JSON Response</h4>
+        <pre>{
+  "success": true,
+  "families": [
+    {
+      "familyId": "muse_ai",
+      "name": "Muse AI",
+      "plansCount": 5,
+      "plans": [
+        { "id": "sp_muse_1b", "name": "🥉 1 Billion Tokens", "price": 0.25 },
+        { "id": "sp_muse_5b", "name": "🥇 5 Billion Tokens", "price": 1.10 }
+      ]
+    }
+  ]
+}</pre>
+      </div>
+
+      <!-- 3. Single Product -->
+      <div class="card" id="get-product">
+        <h3><span class="badge get">GET</span> /api/v1/product/{id}</h3>
+        <p>Retrieve detailed specifications, real-time stock, and exact retail price for a specific product ID.</p>
+        
+        <h4>cURL Example</h4>
+        <pre>curl -X GET "https://masterxero-production.up.railway.app/api/v1/product/sp_muse_5b" \\
+  -H "X-API-Key: mx_live_xxxxx"</pre>
+
+        <h4>Node.js Example</h4>
+        <pre>const res = await fetch('https://masterxero-production.up.railway.app/api/v1/product/sp_muse_5b', {
+  headers: { 'X-API-Key': 'mx_live_xxxxx' }
+});
+const data = await res.json();</pre>
+
+        <h4>Python Example</h4>
+        <pre>import requests
+res = requests.get(
+    "https://masterxero-production.up.railway.app/api/v1/product/sp_muse_5b",
+    headers={"X-API-Key": "mx_live_xxxxx"}
+)
+data = res.json()</pre>
+
+        <h4>Example JSON Response</h4>
+        <pre>{
+  "success": true,
+  "product": {
+    "id": "sp_muse_5b",
+    "name": "Muse AI - 5 Billion Tokens",
+    "category": "ai",
+    "priceUsdt": 1.10,
+    "inStock": true,
+    "stockCount": 42
+  }
+}</pre>
+      </div>
+
+      <!-- 4. Search -->
+      <div class="card" id="get-search">
+        <h3><span class="badge get">GET</span> /api/v1/search?q={query}</h3>
+        <p>Perform indexed multi-plan fuzzy search across the entire product catalog.</p>
+        
+        <h4>cURL Example</h4>
+        <pre>curl -X GET "https://masterxero-production.up.railway.app/api/v1/search?q=muse" \\
+  -H "X-API-Key: mx_live_xxxxx"</pre>
+
+        <h4>Node.js Example</h4>
+        <pre>const res = await fetch('https://masterxero-production.up.railway.app/api/v1/search?q=muse', {
+  headers: { 'X-API-Key': 'mx_live_xxxxx' }
+});
+const data = await res.json();</pre>
+
+        <h4>Python Example</h4>
+        <pre>import requests
+res = requests.get(
+    "https://masterxero-production.up.railway.app/api/v1/search",
+    params={"q": "muse"},
+    headers={"X-API-Key": "mx_live_xxxxx"}
+)
+data = res.json()</pre>
+
+        <h4>Example JSON Response</h4>
+        <pre>{
+  "success": true,
+  "query": "muse",
+  "results": [
+    { "id": "sp_muse_5b", "name": "Muse AI - 5 Billion Tokens", "priceUsdt": 1.10 }
+  ]
+}</pre>
+      </div>
+
+      <!-- 5. Quote -->
+      <div class="card" id="get-quote">
+        <h3><span class="badge get">GET</span> /api/v1/quote?productId={id}&quantity={qty}</h3>
+        <p>Get real-time retail USDT price calculation and stock availability before placing an order.</p>
+        
+        <h4>cURL Example</h4>
+        <pre>curl -X GET "https://masterxero-production.up.railway.app/api/v1/quote?productId=sp_muse_5b&quantity=2" \\
+  -H "X-API-Key: mx_live_xxxxx"</pre>
+
+        <h4>Node.js Example</h4>
+        <pre>const res = await fetch('https://masterxero-production.up.railway.app/api/v1/quote?productId=sp_muse_5b&quantity=2', {
+  headers: { 'X-API-Key': 'mx_live_xxxxx' }
+});
+const data = await res.json();</pre>
+
+        <h4>Python Example</h4>
+        <pre>import requests
+res = requests.get(
+    "https://masterxero-production.up.railway.app/api/v1/quote",
+    params={"productId": "sp_muse_5b", "quantity": 2},
+    headers={"X-API-Key": "mx_live_xxxxx"}
+)
+data = res.json()</pre>
+
+        <h4>Example JSON Response</h4>
+        <pre>{
+  "success": true,
+  "productId": "sp_muse_5b",
+  "quantity": 2,
+  "unitPriceUsdt": 1.10,
+  "totalPriceUsdt": 2.20,
+  "inStock": true
+}</pre>
+      </div>
+
+      <!-- 6. Order -->
+      <div class="card" id="post-order">
+        <h3><span class="badge post">POST</span> /api/v1/order</h3>
+        <p>Execute an idempotent, instant order. Automatically deducts wallet balance, routes to supplier, and returns fulfillment credentials.</p>
+        
+        <h4>cURL Example</h4>
+        <pre>curl -X POST "https://masterxero-production.up.railway.app/api/v1/order" \\
+  -H "X-API-Key: mx_live_xxxxx" \\
+  -H "Content-Type: application/json" \\
+  -d '{"productId": "sp_muse_5b", "quantity": 1, "idempotencyKey": "ord_unique_998877"}'</pre>
+
+        <h4>Node.js Example</h4>
+        <pre>const res = await fetch('https://masterxero-production.up.railway.app/api/v1/order', {
+  method: 'POST',
+  headers: {
+    'X-API-Key': 'mx_live_xxxxx',
+    'Content-Type': 'application/json'
+  },
+  body: JSON.stringify({
+    productId: 'sp_muse_5b',
+    quantity: 1,
+    idempotencyKey: 'ord_unique_998877'
+  })
+});
+const data = await res.json();</pre>
+
+        <h4>Python Example</h4>
+        <pre>import requests
+res = requests.post(
+    "https://masterxero-production.up.railway.app/api/v1/order",
+    headers={"X-API-Key": "mx_live_xxxxx"},
+    json={
+        "productId": "sp_muse_5b",
+        "quantity": 1,
+        "idempotencyKey": "ord_unique_998877"
+    }
+)
+data = res.json()</pre>
+
+        <h4>Example JSON Response</h4>
+        <pre>{
+  "success": true,
+  "orderId": "mx_ord_778899",
+  "status": "COMPLETED",
+  "totalPaidUsdt": 1.10,
+  "credentials": "email:password@access.token"
+}</pre>
+      </div>
+
+      <!-- 7. Get Single Order -->
+      <div class="card" id="get-order">
+        <h3><span class="badge get">GET</span> /api/v1/order/{id}</h3>
+        <p>Retrieve details and delivery credentials for a specific order ID.</p>
+        
+        <h4>cURL Example</h4>
+        <pre>curl -X GET "https://masterxero-production.up.railway.app/api/v1/order/mx_ord_778899" \\
+  -H "X-API-Key: mx_live_xxxxx"</pre>
+
+        <h4>Node.js Example</h4>
+        <pre>const res = await fetch('https://masterxero-production.up.railway.app/api/v1/order/mx_ord_778899', {
+  headers: { 'X-API-Key': 'mx_live_xxxxx' }
+});
+const data = await res.json();</pre>
+
+        <h4>Python Example</h4>
+        <pre>import requests
+res = requests.get(
+    "https://masterxero-production.up.railway.app/api/v1/order/mx_ord_778899",
+    headers={"X-API-Key": "mx_live_xxxxx"}
+)
+data = res.json()</pre>
+
+        <h4>Example JSON Response</h4>
+        <pre>{
+  "success": true,
+  "order": {
+    "id": "mx_ord_778899",
+    "productId": "sp_muse_5b",
+    "status": "COMPLETED",
+    "credentials": "email:password@access.token",
+    "createdAt": "2026-12-02T04:00:00Z"
+  }
+}</pre>
+      </div>
+
+      <!-- 8. Get Orders -->
+      <div class="card" id="get-orders">
+        <h3><span class="badge get">GET</span> /api/v1/orders</h3>
+        <p>List all order history associated with your Partner API key.</p>
+        
+        <h4>cURL Example</h4>
+        <pre>curl -X GET "https://masterxero-production.up.railway.app/api/v1/orders" \\
+  -H "X-API-Key: mx_live_xxxxx"</pre>
+
+        <h4>Node.js Example</h4>
+        <pre>const res = await fetch('https://masterxero-production.up.railway.app/api/v1/orders', {
+  headers: { 'X-API-Key': 'mx_live_xxxxx' }
+});
+const data = await res.json();</pre>
+
+        <h4>Python Example</h4>
+        <pre>import requests
+res = requests.get(
+    "https://masterxero-production.up.railway.app/api/v1/orders",
+    headers={"X-API-Key": "mx_live_xxxxx"}
+)
+data = res.json()</pre>
+
+        <h4>Example JSON Response</h4>
+        <pre>{
+  "success": true,
+  "count": 12,
+  "orders": [
+    { "id": "mx_ord_778899", "productId": "sp_muse_5b", "status": "COMPLETED", "totalPaidUsdt": 1.10 }
+  ]
+}</pre>
+      </div>
+
+      <!-- 9. Wallet -->
+      <div class="card" id="get-wallet">
+        <h3><span class="badge get">GET</span> /api/v1/wallet</h3>
+        <p>Retrieve your current USDT balance, locked funds, and available spending limit.</p>
+        
+        <h4>cURL Example</h4>
+        <pre>curl -X GET "https://masterxero-production.up.railway.app/api/v1/wallet" \\
+  -H "X-API-Key: mx_live_xxxxx"</pre>
+
+        <h4>Node.js Example</h4>
+        <pre>const res = await fetch('https://masterxero-production.up.railway.app/api/v1/wallet', {
+  headers: { 'X-API-Key': 'mx_live_xxxxx' }
+});
+const data = await res.json();</pre>
+
+        <h4>Python Example</h4>
+        <pre>import requests
+res = requests.get(
+    "https://masterxero-production.up.railway.app/api/v1/wallet",
+    headers={"X-API-Key": "mx_live_xxxxx"}
+)
+data = res.json()</pre>
+
+        <h4>Example JSON Response</h4>
+        <pre>{
+  "success": true,
+  "currency": "USDT",
+  "balance": 45.50,
+  "locked": 0.00,
+  "available": 45.50
+}</pre>
+      </div>
+
+      <!-- 10. Stats -->
+      <div class="card" id="get-stats">
+        <h3><span class="badge get">GET</span> /api/v1/stats</h3>
+        <p>Retrieve store catalog totals, mirrored product counts, and your API usage telemetry.</p>
+        
+        <h4>cURL Example</h4>
+        <pre>curl -X GET "https://masterxero-production.up.railway.app/api/v1/stats" \\
+  -H "X-API-Key: mx_live_xxxxx"</pre>
+
+        <h4>Node.js Example</h4>
+        <pre>const res = await fetch('https://masterxero-production.up.railway.app/api/v1/stats', {
+  headers: { 'X-API-Key': 'mx_live_xxxxx' }
+});
+const data = await res.json();</pre>
+
+        <h4>Python Example</h4>
+        <pre>import requests
+res = requests.get(
+    "https://masterxero-production.up.railway.app/api/v1/stats",
+    headers={"X-API-Key": "mx_live_xxxxx"}
+)
+data = res.json()</pre>
+
+        <h4>Example JSON Response</h4>
+        <pre>{
+  "success": true,
+  "catalogProducts": 512,
+  "categoriesCount": 9,
+  "apiUsage": {
+    "requestsToday": 42,
+    "totalRequests": 310,
+    "ordersToday": 3,
+    "totalOrders": 19,
+    "revenueTodayUsdt": 3.30
+  }
+}</pre>
+      </div>
+    </section>
+
+    <section id="errors">
+      <h2>Error Codes</h2>
+      <p>MASTER XERO API uses standard HTTP response codes and descriptive JSON error bodies.</p>
+      <table>
+        <thead>
+          <tr>
+            <th>Code</th>
+            <th>Error Name</th>
+            <th>Description</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>400</code></td>
+            <td><code>BAD_REQUEST</code></td>
+            <td>Missing required parameters (e.g., <code>productId</code> or <code>idempotencyKey</code>).</td>
+          </tr>
+          <tr>
+            <td><code>401</code></td>
+            <td><code>UNAUTHORIZED</code></td>
+            <td>Missing or invalid <code>X-API-Key</code> / Bearer token.</td>
+          </tr>
+          <tr>
+            <td><code>403</code></td>
+            <td><code>FORBIDDEN</code></td>
+            <td>API key is revoked or suspended by admin.</td>
+          </tr>
+          <tr>
+            <td><code>404</code></td>
+            <td><code>NOT_FOUND</code></td>
+            <td>Product, category, or order ID not found.</td>
+          </tr>
+          <tr>
+            <td><code>402</code></td>
+            <td><code>INSUFFICIENT_FUNDS</code></td>
+            <td>Wallet balance is too low to complete order. Please top up USDT.</td>
+          </tr>
+          <tr>
+            <td><code>429</code></td>
+            <td><code>RATE_LIMIT_EXCEEDED</code></td>
+            <td>Too many requests. Rate limit is 120 req/min per key.</td>
+          </tr>
+          <tr>
+            <td><code>500</code></td>
+            <td><code>INTERNAL_SERVER_ERROR</code></td>
+            <td>Unexpected server error. Supplier failover triggered automatically.</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="ratelimits">
+      <h2>Rate Limits</h2>
+      <p>Standard Partner API keys are rate limited to <strong>120 requests per minute</strong>. Response headers include rate limit metadata:</p>
+      <pre>X-RateLimit-Limit: 120
+X-RateLimit-Remaining: 118
+X-RateLimit-Reset: 60</pre>
+    </section>
+
+    <section id="resources">
+      <h2>Interactive Resources & Playground</h2>
+      <p>Explore the raw specification or test requests interactively using the built-in Swagger UI or Postman Collection.</p>
+      <a class="btn" href="/swagger" target="_blank">🔌 Open Swagger UI</a>
+      <a class="btn" href="/openapi.yaml" target="_blank">📄 Raw OpenAPI Spec (YAML)</a>
+      <a class="btn" href="/postman.json" target="_blank">📬 Postman Collection</a>
+    </section>
+  </main>
+
 </body>
 </html>`);
 });
+
 
 apiRouter.get('/swagger', (_req: Request, res: Response) => {
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
