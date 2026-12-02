@@ -208,6 +208,37 @@ export class SupplierEcosystemService {
           JSON.stringify(raw),
         ]
       );
+
+      // Find any master products in supplier_products whose primary mapped supplier (or direct supplier) is this supplier+remoteId
+      const linkedMasterRes = await db.query<{
+        id: string;
+        originalName: string;
+        latestCost: string;
+      }>(
+        `SELECT DISTINCT sp.id, sp.original_name as "originalName", sp.latest_cost as "latestCost"
+         FROM supplier_products sp
+         LEFT JOIN product_supplier_mappings psm
+           ON psm.master_product_id = sp.id AND psm.slot_rank = 1 AND psm.is_active = TRUE
+         WHERE (psm.supplier_id = $1 AND psm.supplier_product_id = $2)
+            OR (psm.id IS NULL AND sp.supplier = $1 AND sp.supplier_product_id = $2)`,
+        [supplierId, remoteId]
+      ).catch(() => ({ rows: [] as Array<{ id: string; originalName: string; latestCost: string }> }));
+
+      for (const masterRow of linkedMasterRes.rows) {
+        const prevCostDec = new Decimal(masterRow.latestCost || '0');
+        const nextCostDec = new Decimal(costStr || '0');
+        if (!prevCostDec.equals(nextCostDec)) {
+          await pricingService
+            .evaluateProductCostChange({
+              productId: masterRow.id,
+              productName: masterRow.originalName || name,
+              supplierId,
+              oldCost: prevCostDec.toFixed(4),
+              newCost: nextCostDec.toFixed(4),
+            })
+            .catch(() => {});
+        }
+      }
     }
 
     if (syncedRemoteIds.length > 0) {
@@ -220,6 +251,7 @@ export class SupplierEcosystemService {
       ).catch(() => {});
     }
 
+    await pricingService.invalidateCatalogCaches().catch(() => {});
     return { mirroredCount: rawProducts.length };
   }
 

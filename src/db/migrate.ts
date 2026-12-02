@@ -5,6 +5,7 @@ import { createLogger } from '../services/logger.js';
 import { seedInitialData } from './seed.js';
 import { uiConfigService } from '../services/uiConfig.js';
 import { preloadCommonMenus } from '../telegram/keyboards.js';
+import { catalogFamilyService } from '../services/catalogFamily.js';
 
 const logger = createLogger('Migrations');
 const MIGRATION_LOCK_ID = 987654321;
@@ -20,6 +21,7 @@ const MIGRATIONS: Array<{ version: number; name: string; filename: string }> = [
   { version: 8, name: '008_promo_readiness', filename: '008_promo_readiness.sql' },
   { version: 9, name: '009_supplier_ecosystem', filename: '009_supplier_ecosystem.sql' },
   { version: 10, name: '010_pricing_center_analytics', filename: '010_pricing_center_analytics.sql' },
+  { version: 11, name: '011_master_xero_v3', filename: '011_master_xero_v3.sql' },
 ];
 
 function readMigrationSql(filename: string): string {
@@ -127,10 +129,11 @@ export async function runMigrations(): Promise<void> {
       }
     }
 
-    // Seed baseline data, UI customization defaults & prewarm menu cache
+    // Seed baseline data, UI customization defaults & prewarm menu + family caches
     await seedInitialData();
     await uiConfigService.seedDefaults();
     preloadCommonMenus();
+    void catalogFamilyService.warmCache().catch(() => {});
 
     logger.info('Database migrations and baseline configuration completed successfully');
   } finally {

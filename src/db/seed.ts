@@ -75,14 +75,17 @@ export async function seedInitialData(): Promise<void> {
     logger.info('Seeded Binance Pay method');
   }
 
-  // 2. Seed & Align Clean 6-Category Storefront (non-destructive: keeps overrides/FKs intact)
+  // 2. Seed & Align V3 9-Category Premium Storefront (non-destructive: keeps overrides/FKs intact)
   const defaultCategories = [
-    { slug: 'ai-tools', name: '🤖 AI Tools', order: 1 },
-    { slug: 'design', name: '🎨 Design Tools', order: 2 },
-    { slug: 'courses', name: '📚 Courses', order: 3 },
-    { slug: 'streaming', name: '🎬 Streaming', order: 4 },
-    { slug: 'vpn-security', name: '🌐 VPN', order: 5 },
-    { slug: 'gaming', name: '🎮 Gaming', order: 6 },
+    { slug: 'ai-tools', name: '🧠 AI & Bots', order: 1 },
+    { slug: 'streaming', name: '🎬 Streaming', order: 2 },
+    { slug: 'design', name: '🎨 Design & Creative', order: 3 },
+    { slug: 'vpn-security', name: '🛡 VPN & Security', order: 4 },
+    { slug: 'social-media', name: '📱 Social Media', order: 5 },
+    { slug: 'courses', name: '📚 Education', order: 6 },
+    { slug: 'productivity', name: '💼 Productivity', order: 7 },
+    { slug: 'email-services', name: '📧 Email Services', order: 8 },
+    { slug: 'xero-exclusive', name: '👑 XERO Exclusive', order: 9 },
   ];
 
   for (const cat of defaultCategories) {
@@ -98,11 +101,11 @@ export async function seedInitialData(): Promise<void> {
     );
   }
 
-  // Keep legacy developer category hidden from the minimal 6-category grid without breaking product mappings
+  // Keep legacy developer & gaming categories hidden from the 9-category grid without breaking historical mappings
   await db.query(
     `UPDATE product_categories
      SET is_visible = FALSE, display_order = 99, updated_at = CURRENT_TIMESTAMP
-     WHERE slug = 'developer' AND is_visible = TRUE`
+     WHERE slug IN ('developer', 'gaming') AND is_visible = TRUE`
   );
 
   // 3. Seed Primary Supplier & Candidate Supplier Framework Records (never deletable from UI)
@@ -217,6 +220,15 @@ export async function seedInitialData(): Promise<void> {
         supportHandle: '@XeroKhanSupport',
         channelUrl: 'https://t.me/XeroKhanUpdates'
       }
+    },
+    {
+      key: 'channel_announcement_config',
+      value: {
+        enabled: false,
+        channels: [],
+        includeDeepLink: true,
+        lastAnnouncedAt: null,
+      },
     }
   ];
 

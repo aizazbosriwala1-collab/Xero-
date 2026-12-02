@@ -1751,6 +1751,10 @@ export class SupplierService {
         importedCount++;
       } else {
         localDbId = existing.id;
+        const prevCostDec = new Decimal(existing.latest_cost || '0');
+        const nextCostDec = new Decimal(latestCost || '0');
+        const costChanged = !prevCostDec.equals(nextCostDec);
+
         await db.query(`
           UPDATE supplier_products
           SET original_name = $1,
@@ -1781,6 +1785,18 @@ export class SupplierService {
           JSON.stringify(raw),
           localDbId,
         ]);
+
+        if (costChanged) {
+          await pricingService
+            .evaluateProductCostChange({
+              productId: localDbId,
+              productName: originalName,
+              supplierId: 'aitoolshop',
+              oldCost: prevCostDec.toFixed(4),
+              newCost: nextCostDec.toFixed(4),
+            })
+            .catch(() => {});
+        }
         updatedCount++;
       }
 

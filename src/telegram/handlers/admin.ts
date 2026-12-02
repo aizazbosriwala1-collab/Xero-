@@ -10,6 +10,8 @@ import {
 } from '../../services/supplier.js';
 import { supplierEcosystemService } from '../../services/supplierEcosystem.js';
 import { pricingService } from '../../services/pricing.js';
+import { catalogFamilyService } from '../../services/catalogFamily.js';
+import { channelAnnouncerService } from '../../services/channelAnnouncer.js';
 import { orderService } from '../../services/order.js';
 import { giveawayService, GiveawayRewardType } from '../../services/giveaway.js';
 import { announcementService, AnnouncementMediaType } from '../../services/announcement.js';
@@ -174,10 +176,64 @@ export class AdminHandler {
       return;
     }
 
-    // Pricing Center (3-Layer Hierarchy: Product Override > Supplier Override > Global Pricing)
+    // Pricing Center (Smart Pricing Command Center: GLOBAL | DYNAMIC_OVERRIDE | FIXED_PRICE + Loss Protection)
     if (data === 'adm:price') {
       await redis.clearFsmState(userId);
       await this.renderAdminPricingCenter(chatId, messageId);
+      return;
+    }
+
+    if (data === 'adm:prc_srch') {
+      await redis.setFsmState(userId, { step: 'ADMIN_PRICE_CMD_SEARCH' });
+      await telegramClient.editMessageText(
+        chatId,
+        messageId,
+        `🔍 *SMART PRICING COMMAND CENTER — SEARCH*\n\nEnter any product keyword (e.g. \`Muse\`, \`ChatGPT\`, \`Claude\`, \`Canva\`, \`Spotify\`):`,
+        {
+          reply_markup: {
+            inline_keyboard: [
+              ButtonBuilder.buildActionRow([
+                ButtonBuilder.buildButton({ text: 'Muse', style: 'primary', callbackData: 'adm:prc_sq:Muse', forceVisible: true }),
+                ButtonBuilder.buildButton({ text: 'ChatGPT', style: 'primary', callbackData: 'adm:prc_sq:ChatGPT', forceVisible: true }),
+                ButtonBuilder.buildButton({ text: 'Claude', style: 'primary', callbackData: 'adm:prc_sq:Claude', forceVisible: true }),
+              ]),
+              ButtonBuilder.buildActionRow([
+                ButtonBuilder.buildButton({ text: 'Canva', style: 'primary', callbackData: 'adm:prc_sq:Canva', forceVisible: true }),
+                ButtonBuilder.buildButton({ text: 'Spotify', style: 'primary', callbackData: 'adm:prc_sq:Spotify', forceVisible: true }),
+              ]),
+              ButtonBuilder.buildActionRow([
+                ButtonBuilder.buildButton({ text: 'Cancel', fallbackEmoji: '❌', style: 'danger', callbackData: 'adm:price', forceVisible: true }),
+              ]),
+            ],
+          },
+        }
+      );
+      return;
+    }
+
+    if (data.startsWith('adm:prc_sq:')) {
+      const kw = data.slice('adm:prc_sq:'.length).trim();
+      await redis.clearFsmState(userId);
+      await this.renderAdminPricingSearchResults(chatId, messageId, kw, false, 1);
+      return;
+    }
+
+    if (data.startsWith('adm:prc_frz:')) {
+      const pageNum = Math.max(1, parseInt(data.slice('adm:prc_frz:'.length), 10) || 1);
+      await redis.clearFsmState(userId);
+      await this.renderAdminPricingSearchResults(chatId, messageId, '', true, pageNum);
+      return;
+    }
+
+    if (data === 'adm:prc_lp_tog') {
+      const curr = await pricingService.getGlobalPricingSettings();
+      const nextAction = (curr.lossProtectionAction || 'FREEZE') === 'FREEZE' ? 'HIDE' : 'FREEZE';
+      await pricingService.setGlobalPricingRule({ lossProtectionAction: nextAction }, userId);
+      await this.renderAdminPricingCenter(
+        chatId,
+        messageId,
+        `🛡️ Loss Protection action updated to *${nextAction === 'FREEZE' ? 'Freeze Product' : 'Hide Product'}* when \`supplier_cost >= current_sell\`.`
+      );
       return;
     }
 
@@ -214,7 +270,7 @@ export class AdminHandler {
         messageId,
         mode === 'FIXED'
           ? `✏️ *CUSTOM GLOBAL FIXED MARKUP*\n\nEnter the fixed USDT markup to add above supplier cost (e.g. \`0.05\`, \`0.15\`, \`0.50\`):`
-          : `✏️ *CUSTOM GLOBAL PERCENTAGE MARKUP*\n\nEnter the percentage markup to add above supplier cost (e.g. \`15\` for +15%, \`25\` for +25%):`,
+          : `✏️ *CUSTOM GLOBAL PERCENTAGE MARKUP*\n\nEnter the percentage markup to add above supplier cost (e.g. \`15\` for +15%, \`25\` for +25%, \`35\` for +35%):`,
         {
           reply_markup: {
             inline_keyboard: [
@@ -324,10 +380,143 @@ export class AdminHandler {
       }
       rows.push(
         ButtonBuilder.buildActionRow([
+          ButtonBuilder.buildButton({ text: 'Create Category', fallbackEmoji: '➕', style: 'success', callbackData: 'adm:cat_new', forceVisible: true }),
+          ButtonBuilder.buildButton({ text: 'Store Hub', fallbackEmoji: '🛍️', style: 'default', callbackData: 'adm:sec:store', forceVisible: true }),
+        ])
+      );
+      rows.push(
+        ButtonBuilder.buildActionRow([
           ButtonBuilder.buildButton({ text: 'BACK TO ADMIN', fallbackEmoji: '⬅️', style: 'default', callbackData: 'adm:main' }),
         ])
       );
       await telegramClient.editMessageText(chatId, messageId, text, { reply_markup: { inline_keyboard: rows } });
+      return;
+    }
+
+    // Create Category (Phase 2 & Phase 6 Auto Announcement)
+    if (data === 'adm:cat_new') {
+      await redis.setFsmState(userId, { step: 'ADMIN_CAT_CREATE' });
+      await telegramClient.editMessageText(
+        chatId,
+        messageId,
+        `🗂️ *CREATE NEW CATEGORY*\n\nSend the new category name (for example: \`🎮 Gaming Keys\` or \`☁️ Cloud Tools\`):`,
+        {
+          reply_markup: {
+            inline_keyboard: [
+              ButtonBuilder.buildActionRow([
+                ButtonBuilder.buildButton({ text: 'Cancel', fallbackEmoji: '❌', style: 'danger', callbackData: 'adm:cat', forceVisible: true }),
+              ]),
+            ],
+          },
+        }
+      );
+      return;
+    }
+
+    // Create Product / XERO Service Wizard (Phase 1, 6, 7)
+    if (data === 'adm:prod_new' || data === 'adm:xero_new') {
+      if (data === 'adm:xero_new') {
+        await redis.setFsmState(userId, { step: 'ADMIN_PROD_CREATE', data: { categoryId: 'cat_xero-exclusive' } });
+        await telegramClient.editMessageText(
+          chatId,
+          messageId,
+          `👑 *CREATE XERO EXCLUSIVE SERVICE*\n\nSend details on one line:\n\`Product Name | PriceUSDT | Family (opt) | Plan Label (opt) | Duration (opt)\`\n\nExample:\n\`XERO AI Pro | 9.99 | XERO AI | Pro Plan | 1 Month\``,
+          {
+            reply_markup: {
+              inline_keyboard: [
+                ButtonBuilder.buildActionRow([
+                  ButtonBuilder.buildButton({ text: 'Cancel', fallbackEmoji: '❌', style: 'danger', callbackData: 'adm:sec:store', forceVisible: true }),
+                ]),
+              ],
+            },
+          }
+        );
+        return;
+      }
+
+      const cats = await pricingService.getCategories(true);
+      const sorted = [...cats].sort((a, b) => (a.id === 'cat_xero-exclusive' ? -1 : b.id === 'cat_xero-exclusive' ? 1 : 0));
+      const catButtons = sorted.map(c =>
+        ButtonBuilder.buildButton({
+          text: c.name.slice(0, 26),
+          style: c.id === 'cat_xero-exclusive' ? 'success' : 'primary',
+          callbackData: `adm:pnew_cat:${c.id}`,
+          forceVisible: true,
+        })
+      );
+      const rows = ButtonBuilder.buildGrid(catButtons, 2);
+      rows.push(
+        ButtonBuilder.buildActionRow([
+          ButtonBuilder.buildButton({ text: 'Store Hub', fallbackEmoji: '⬅️', style: 'default', callbackData: 'adm:sec:store', forceVisible: true }),
+        ])
+      );
+      await telegramClient.editMessageText(
+        chatId,
+        messageId,
+        `➕ *CREATE PRODUCT OR XERO SERVICE*\n\nChoose the target category first.\n_All newly created items automatically announce to configured Telegram channels if Channel Alerts are enabled._`,
+        { reply_markup: { inline_keyboard: rows } }
+      );
+      return;
+    }
+
+    if (data.startsWith('adm:pnew_cat:')) {
+      const categoryId = data.slice('adm:pnew_cat:'.length);
+      await redis.setFsmState(userId, { step: 'ADMIN_PROD_CREATE', data: { categoryId } });
+      await telegramClient.editMessageText(
+        chatId,
+        messageId,
+        `➕ *NEW PRODUCT IN CATEGORY* (\`${this.escapeDiagMarkdown(categoryId)}\`)\n\nSend details on one line:\n\`Name | PriceUSDT | Family (opt) | Plan Label (opt) | Duration (opt)\`\n\nExample:\n\`XERO Mail Pro | 4.99 | XERO Mail | Pro Inbox | 1 Month\``,
+        {
+          reply_markup: {
+            inline_keyboard: [
+              ButtonBuilder.buildActionRow([
+                ButtonBuilder.buildButton({ text: 'Cancel', fallbackEmoji: '❌', style: 'danger', callbackData: 'adm:prod_new', forceVisible: true }),
+              ]),
+            ],
+          },
+        }
+      );
+      return;
+    }
+
+    // Product Families Viewer + Add Plan (Phase 1 & Phase 6)
+    if (data.startsWith('adm:fam:')) {
+      const page = Math.max(1, parseInt(data.split(':')[2] || '1', 10));
+      await this.renderAdminFamiliesList(chatId, messageId, page);
+      return;
+    }
+
+    if (data.startsWith('adm:fam_v:')) {
+      const familyKey = data.slice('adm:fam_v:'.length);
+      await this.renderAdminFamilyDetail(chatId, messageId, familyKey);
+      return;
+    }
+
+    if (data.startsWith('adm:fam_plan:')) {
+      const familyKey = data.slice('adm:fam_plan:'.length);
+      const fam = await catalogFamilyService.getFamilyByKey(familyKey);
+      if (!fam) {
+        await this.renderAdminFamiliesList(chatId, messageId, 1, '⚠️ Family not found.');
+        return;
+      }
+      await redis.setFsmState(userId, {
+        step: 'ADMIN_PLAN_CREATE',
+        data: { familyKey: fam.familyKey, familyName: fam.familyName, categoryId: fam.categoryId },
+      });
+      await telegramClient.editMessageText(
+        chatId,
+        messageId,
+        `➕ *ADD PLAN TO FAMILY: ${this.escapeDiagMarkdown(fam.familyName)}*\n\nSend plan details on one line:\n\`Plan Label | PriceUSDT | Duration (opt)\`\n\nExample:\n\`60 Billion Tokens | 39.99 | 1 Month\``,
+        {
+          reply_markup: {
+            inline_keyboard: [
+              ButtonBuilder.buildActionRow([
+                ButtonBuilder.buildButton({ text: 'Cancel', fallbackEmoji: '❌', style: 'danger', callbackData: `adm:fam_v:${fam.familyKey}`, forceVisible: true }),
+              ]),
+            ],
+          },
+        }
+      );
       return;
     }
 
@@ -1918,6 +2107,117 @@ export class AdminHandler {
       return;
     }
 
+    // Admin Supplier Intelligence UI (Phase 5)
+    if (data === 'adm:sup_intel') {
+      await redis.clearFsmState(userId);
+      await this.renderAdminSupplierIntelligenceHub(chatId, messageId);
+      return;
+    }
+
+    if (data === 'adm:sup_intel_s') {
+      await redis.setFsmState(userId, { step: 'ADMIN_SUP_INTEL_QUERY' });
+      await telegramClient.editMessageText(
+        chatId,
+        messageId,
+        `🧠 *SUPPLIER INTELLIGENCE SEARCH*\n\nEnter any product keyword to inspect Primary, Backups, Costs, Stock, Supplier IDs & Routing:\n_(e.g. Muse, ChatGPT, Claude, CapCut, Spotify, Netflix)_`,
+        {
+          reply_markup: {
+            inline_keyboard: [
+              ButtonBuilder.buildActionRow([
+                ButtonBuilder.buildButton({ text: 'Cancel', fallbackEmoji: '❌', style: 'danger', callbackData: 'adm:sup_intel', forceVisible: true }),
+              ]),
+            ],
+          },
+        }
+      );
+      return;
+    }
+
+    if (data.startsWith('adm:sup_iq:')) {
+      const kw = decodeURIComponent(data.slice('adm:sup_iq:'.length));
+      await redis.clearFsmState(userId);
+      await this.renderAdminSupplierIntelligenceResults(chatId, messageId, kw);
+      return;
+    }
+
+    // Admin Channel Announcements Hub (Phase 6)
+    if (
+      data === 'adm:ch_ann' ||
+      data === 'adm:ch_ann_tog' ||
+      data === 'adm:ch_ann_dl' ||
+      data === 'adm:ch_ann_add' ||
+      data === 'adm:ch_ann_imp' ||
+      data === 'adm:ch_ann_test' ||
+      data.startsWith('adm:ch_ann_rem:')
+    ) {
+      if (data === 'adm:ch_ann') {
+        await redis.clearFsmState(userId);
+        await this.renderAdminChannelAnnouncerHub(chatId, messageId);
+        return;
+      }
+      if (data === 'adm:ch_ann_tog') {
+        const cfg = await channelAnnouncerService.getConfig();
+        const next = await channelAnnouncerService.setEnabled(!cfg.enabled, userId);
+        await this.renderAdminChannelAnnouncerHub(
+          chatId,
+          messageId,
+          next.enabled ? '✅ Auto Channel Announcements enabled.' : '⏸️ Auto Channel Announcements paused.'
+        );
+        return;
+      }
+      if (data === 'adm:ch_ann_dl') {
+        const cfg = await channelAnnouncerService.getConfig();
+        const next = await channelAnnouncerService.setIncludeDeepLink(!cfg.includeDeepLink, userId);
+        await this.renderAdminChannelAnnouncerHub(
+          chatId,
+          messageId,
+          next.includeDeepLink ? '✅ Deep-link buttons enabled on announcements.' : 'ℹ️ Deep-link buttons disabled.'
+        );
+        return;
+      }
+      if (data === 'adm:ch_ann_add') {
+        await redis.setFsmState(userId, { step: 'ADMIN_CH_ANN_ADD' });
+        await telegramClient.editMessageText(
+          chatId,
+          messageId,
+          `🚀 *ADD ANNOUNCEMENT CHANNEL*\n\nSend target channel username (\`@YourChannel\`) or numeric chat ID (\`-100...\`).\n\n_Make sure the bot is Administrator with Post Messages enabled in the channel._`,
+          {
+            reply_markup: {
+              inline_keyboard: [
+                ButtonBuilder.buildActionRow([
+                  ButtonBuilder.buildButton({ text: 'Cancel', fallbackEmoji: '❌', style: 'danger', callbackData: 'adm:ch_ann', forceVisible: true }),
+                ]),
+              ],
+            },
+          }
+        );
+        return;
+      }
+      if (data === 'adm:ch_ann_imp') {
+        const added = await channelAnnouncerService.importFromPromoChannels(userId);
+        await this.renderAdminChannelAnnouncerHub(
+          chatId,
+          messageId,
+          added > 0 ? `✅ Imported *${added}* channel(s) from Auto Promo.` : 'ℹ️ No new channels to import from Auto Promo.'
+        );
+        return;
+      }
+      if (data === 'adm:ch_ann_test') {
+        const res = await channelAnnouncerService.sendTestAnnouncement(userId);
+        const notice = res.skipped
+          ? `⚠️ Test skipped: ${this.escapeDiagMarkdown(res.reason || 'Configure at least one channel first.')}`
+          : `✅ Test announcement dispatched: Sent \`${res.sentCount}\`, Failed \`${res.failedCount}\`.`;
+        await this.renderAdminChannelAnnouncerHub(chatId, messageId, notice);
+        return;
+      }
+      if (data.startsWith('adm:ch_ann_rem:')) {
+        const id = data.slice('adm:ch_ann_rem:'.length);
+        await channelAnnouncerService.removeChannel(id, userId);
+        await this.renderAdminChannelAnnouncerHub(chatId, messageId, '🗑️ Channel removed from announcement targets.');
+        return;
+      }
+    }
+
     // =========================================================================
     // SUPPLIER CENTER & MULTI-SUPPLIER ECOSYSTEM (NO DELETE CAPABILITY)
     // =========================================================================
@@ -2920,11 +3220,63 @@ export class AdminHandler {
       return;
     }
 
-    // Custom Product Pricing Prompt (Fixed Markup, % Markup, or Fixed Retail Price)
+    // Switch Product Pricing Mode (GLOBAL)
+    if (data.startsWith('adm:prc_pm:')) {
+      const [, , mCode, productId] = data.split(':');
+      if (mCode === 'G') {
+        await pricingService.setProductPricingModeGlobal(productId, userId);
+        await this.renderAdminProductPricingDetail(
+          chatId,
+          messageId,
+          productId,
+          '✅ Switched to *GLOBAL* pricing mode (`supplier_cost + global_markup`).'
+        );
+      }
+      return;
+    }
+
+    // Apply Quick Dynamic Override Adjustment (supplier_cost + global_markup + adjustment)
+    if (data.startsWith('adm:prc_da:')) {
+      const [, , productId, adjStr] = data.split(':');
+      try {
+        const res = await pricingService.setProductDynamicOverride(productId, adjStr, 'ADJUSTMENT', userId);
+        await this.renderAdminProductPricingDetail(
+          chatId,
+          messageId,
+          productId,
+          `✅ *DYNAMIC OVERRIDE* active: Base \`$${res.globalBase}\` + Adj \`+$${res.adjustment}\` = \`$${res.currentSell} USDT\`.`
+        );
+      } catch (err: any) {
+        await this.renderAdminProductPricingDetail(chatId, messageId, productId, `⚠️ ${err.message}`);
+      }
+      return;
+    }
+
+    // Toggle Product Freeze / Unfreeze state
+    if (data.startsWith('adm:prc_frz_t:')) {
+      const productId = data.slice('adm:prc_frz_t:'.length);
+      const view = await pricingService.getProductPricingCommandView(productId);
+      const nextFrozen = !view?.isFrozen;
+      await pricingService.setProductFreezeState(
+        productId,
+        nextFrozen,
+        nextFrozen ? 'Manually frozen by Admin' : null,
+        userId
+      );
+      await this.renderAdminProductPricingDetail(
+        chatId,
+        messageId,
+        productId,
+        nextFrozen ? '🧊 Product frozen and removed from customer storefront.' : '🟢 Product unfrozen and active.'
+      );
+      return;
+    }
+
+    // Custom Product Pricing Prompt (Fixed Markup, % Markup, Fixed Retail Price, or Dynamic Override)
     if (data.startsWith('adm:prc_pe:')) {
       const rest = data.slice('adm:prc_pe:'.length);
       const parts = rest.split(':');
-      const mode = (parts[0] || 'f') as 'f' | 'p' | 'r';
+      const mode = (parts[0] || 'f') as 'f' | 'p' | 'r' | 'd' | 'dt';
       const productId = parts[1] || (await redis.get(`adm_prc_prod:${userId}`).catch(() => null)) || '';
       if (!productId) {
         await telegramClient.editMessageText(chatId, messageId, '⚠️ Select a product first.', {
@@ -2934,8 +3286,12 @@ export class AdminHandler {
       }
       await redis.setFsmState(userId, { step: 'ADMIN_PRICE_PROD_VAL', data: { productId, mode } });
       const promptMsg =
-        mode === 'r'
-          ? `💲 *SET FIXED RETAIL PRICE*\n\nEnter exact customer retail price in USDT (e.g. \`0.50\`, \`1.25\`):`
+        mode === 'd'
+          ? `⚡ *SET DYNAMIC OVERRIDE ADJUSTMENT*\n\nFormula: \`supplier_cost + global_markup + adjustment\`\nEnter the USDT adjustment to add on top of Global Base (e.g. \`0.06\`, \`0.25\`, or \`-0.05\`):`
+          : mode === 'dt'
+          ? `🎯 *SET DYNAMIC OVERRIDE TARGET SELL PRICE*\n\nEnter your desired current retail price in USDT (e.g. \`0.30\`).\nThe system will automatically calculate the dynamic adjustment above \`supplier_cost + global_markup\` so future supplier cost changes auto-recalculate safely:`
+          : mode === 'r'
+          ? `📌 *SET FIXED PRICE*\n\nEnter exact customer retail price in USDT (e.g. \`0.50\`, \`1.25\`).\nProtected by Loss Protection if supplier cost ever reaches or exceeds this price:`
           : mode === 'p'
           ? `📈 *SET PRODUCT % MARKUP*\n\nEnter percentage markup above supplier cost (e.g. \`20\` for +20%):`
           : `➕ *SET PRODUCT FIXED MARKUP*\n\nEnter fixed USDT markup above supplier cost (e.g. \`0.05\`, \`0.25\`):`;
@@ -2959,7 +3315,7 @@ export class AdminHandler {
         chatId,
         messageId,
         productId,
-        '✅ Product pricing override cleared. Now uses Supplier Override or Global Pricing.'
+        '✅ Product pricing switched to *GLOBAL* (`supplier_cost + global_markup`).'
       );
       return;
     }
@@ -4040,24 +4396,174 @@ export class AdminHandler {
     if (fsm.step === 'ADMIN_PRICE_PROD_VAL') {
       const { productId, mode } = fsm.data || {};
       try {
-        const cleaned = text.trim().replace(/%/g, '');
+        const cleaned = text.trim().replace(/%/g, '').replace(/^\+/, '');
         const dec = new Decimal(cleaned);
-        if (dec.isNaN() || dec.lessThan(0)) throw new Error('Enter a non-negative number.');
-        if (mode === 'r') {
+        if (dec.isNaN()) throw new Error('Enter a valid number.');
+        if (mode === 'd') {
+          const res = await pricingService.setProductDynamicOverride(String(productId), dec.toFixed(4), 'ADJUSTMENT', userId);
+          await redis.clearFsmState(userId);
+          await this.renderAdminProductPricingDetail(
+            chatId,
+            undefined,
+            String(productId),
+            `✅ *DYNAMIC OVERRIDE* saved: Base \`$${res.globalBase}\` + Adj \`${Number(res.adjustment) >= 0 ? '+' : ''}$${res.adjustment}\` = \`$${res.currentSell} USDT\`.`
+          );
+        } else if (mode === 'dt') {
+          const res = await pricingService.setProductDynamicOverride(String(productId), dec.toFixed(4), 'TARGET_PRICE', userId);
+          await redis.clearFsmState(userId);
+          await this.renderAdminProductPricingDetail(
+            chatId,
+            undefined,
+            String(productId),
+            `✅ *DYNAMIC OVERRIDE* target \`$${res.currentSell} USDT\` set (Base \`$${res.globalBase}\`, Dynamic Adjustment \`${Number(res.adjustment) >= 0 ? '+' : ''}$${res.adjustment}\`).`
+          );
+        } else if (mode === 'r') {
+          if (dec.lessThanOrEqualTo(0)) throw new Error('Enter a positive retail price > 0.');
           await pricingService.setFixedRetailPrice(String(productId), dec.toFixed(4), userId);
           await redis.clearFsmState(userId);
-          await this.renderAdminProductPricingDetail(chatId, undefined, String(productId), `✅ Fixed retail price set to \`$${dec.toFixed(2)} USDT\`.`);
+          await this.renderAdminProductPricingDetail(chatId, undefined, String(productId), `✅ *FIXED PRICE* set to \`$${dec.toFixed(2)} USDT\`.`);
         } else if (mode === 'p') {
-          if (dec.greaterThan(500)) throw new Error('Percentage must be <= 500%.');
+          if (dec.lessThan(0) || dec.greaterThan(500)) throw new Error('Percentage must be between 0% and 500%.');
           const ratio = dec.dividedBy(100);
           await pricingService.setPercentMarkup(String(productId), ratio.toFixed(4), userId);
           await redis.clearFsmState(userId);
           await this.renderAdminProductPricingDetail(chatId, undefined, String(productId), `✅ Percentage markup set to \`+${dec.toFixed(1)}%\`.`);
         } else {
+          if (dec.lessThan(0)) throw new Error('Enter a non-negative number.');
           await pricingService.setFixedMarkup(String(productId), dec.toFixed(4), userId);
           await redis.clearFsmState(userId);
           await this.renderAdminProductPricingDetail(chatId, undefined, String(productId), `✅ Fixed markup set to \`+${dec.toFixed(2)} USDT\`.`);
         }
+      } catch (err: any) {
+        await telegramClient.sendMessage(chatId, `⚠️ *VALIDATION ERROR*\n\n${err.message}\n\nPlease try again:`);
+      }
+      return;
+    }
+
+    if (fsm.step === 'ADMIN_PRICE_CMD_SEARCH') {
+      const kw = text.trim();
+      if (!kw) {
+        await telegramClient.sendMessage(chatId, '⚠️ Please enter a non-empty product keyword:');
+        return;
+      }
+      await redis.clearFsmState(userId);
+      await this.renderAdminPricingSearchResults(chatId, undefined, kw, false, 1);
+      return;
+    }
+
+    if (fsm.step === 'ADMIN_SUP_INTEL_QUERY') {
+      const kw = text.trim();
+      if (!kw) {
+        await telegramClient.sendMessage(chatId, '⚠️ Please enter a non-empty keyword:');
+        return;
+      }
+      await redis.clearFsmState(userId);
+      await this.renderAdminSupplierIntelligenceResults(chatId, undefined, kw);
+      return;
+    }
+
+    if (fsm.step === 'ADMIN_CH_ANN_ADD') {
+      try {
+        const entry = await channelAnnouncerService.addChannel(text.trim(), userId);
+        await redis.clearFsmState(userId);
+        const note = entry.botIsAdmin && entry.canPostMessages
+          ? `✅ Channel *${this.escapeDiagMarkdown(entry.title)}* added & verified!`
+          : `⚠️ Channel *${this.escapeDiagMarkdown(entry.title)}* added. Ensure bot is Admin with Post Messages permission.`;
+        await this.renderAdminChannelAnnouncerHub(chatId, undefined, note);
+      } catch (err: any) {
+        await telegramClient.sendMessage(chatId, `⚠️ *INVALID CHANNEL*\n\n${err.message}\n\nPlease enter \`@ChannelUsername\` or numeric ID:`);
+      }
+      return;
+    }
+
+    if (fsm.step === 'ADMIN_CAT_CREATE') {
+      try {
+        const created = await catalogFamilyService.createCategory({ name: text.trim(), adminId: userId });
+        await redis.clearFsmState(userId);
+        await telegramClient.sendMessage(
+          chatId,
+          `✅ *CATEGORY CREATED*\n\n• Name: *${this.escapeDiagMarkdown(created.name)}*\n• ID: \`${created.id}\`\n\n_Customers can now browse this category. Auto channel announcement triggered if configured._`,
+          {
+            reply_markup: {
+              inline_keyboard: [
+                ButtonBuilder.buildActionRow([
+                  ButtonBuilder.buildButton({ text: 'Categories', fallbackEmoji: '🗂️', style: 'primary', callbackData: 'adm:cat', forceVisible: true }),
+                  ButtonBuilder.buildButton({ text: 'Store Hub', fallbackEmoji: '🛍️', style: 'default', callbackData: 'adm:sec:store', forceVisible: true }),
+                ]),
+              ],
+            },
+          }
+        );
+      } catch (err: any) {
+        await telegramClient.sendMessage(chatId, `⚠️ *VALIDATION ERROR*\n\n${err.message}\n\nPlease try again:`);
+      }
+      return;
+    }
+
+    if (fsm.step === 'ADMIN_PROD_CREATE') {
+      const categoryId = String(fsm.data?.categoryId || 'cat_xero-exclusive');
+      try {
+        const parts = text.split('|').map(p => p.trim());
+        const [name, priceStr, familyName, planLabel, duration] = parts;
+        if (!name || !priceStr) {
+          throw new Error('Format required: Name | PriceUSDT | Family (optional) | Plan Label (optional) | Duration (optional)');
+        }
+        const created = await catalogFamilyService.createCustomProductOrPlan({
+          name,
+          priceUsdt: priceStr,
+          categoryId,
+          familyName: familyName || undefined,
+          planLabel: planLabel || undefined,
+          duration: duration || '1 Month',
+          adminId: userId,
+        });
+        await redis.clearFsmState(userId);
+        await telegramClient.sendMessage(
+          chatId,
+          `✅ *PRODUCT CREATED*\n\n• Name: *${this.escapeDiagMarkdown(name)}*\n• Price: \`$${created.sellingPrice} USDT\`\n• Category: \`${created.categoryId}\`\n• Product ID: \`${created.productId}\`\n\n_Family index updated and channel announcement queued._`,
+          {
+            reply_markup: {
+              inline_keyboard: [
+                ButtonBuilder.buildActionRow([
+                  ButtonBuilder.buildButton({ text: 'Product Families', fallbackEmoji: '📦', style: 'primary', callbackData: 'adm:fam:1', forceVisible: true }),
+                  ButtonBuilder.buildButton({ text: 'Store Hub', fallbackEmoji: '🛍️', style: 'default', callbackData: 'adm:sec:store', forceVisible: true }),
+                ]),
+              ],
+            },
+          }
+        );
+      } catch (err: any) {
+        await telegramClient.sendMessage(chatId, `⚠️ *VALIDATION ERROR*\n\n${err.message}\n\nPlease try again:`);
+      }
+      return;
+    }
+
+    if (fsm.step === 'ADMIN_PLAN_CREATE') {
+      const { familyKey, familyName, categoryId } = fsm.data || {};
+      try {
+        const parts = text.split('|').map(p => p.trim());
+        const [planLabel, priceStr, duration] = parts;
+        if (!planLabel || !priceStr) {
+          throw new Error('Format required: Plan Label | PriceUSDT | Duration (optional)');
+        }
+        const fullName = `${familyName || 'XERO'} ${planLabel}`;
+        const created = await catalogFamilyService.createCustomProductOrPlan({
+          name: fullName,
+          priceUsdt: priceStr,
+          categoryId: categoryId || 'cat_xero-exclusive',
+          familyName: familyName || undefined,
+          planLabel,
+          duration: duration || '1 Month',
+          isNewPlan: true,
+          adminId: userId,
+        });
+        await redis.clearFsmState(userId);
+        await this.renderAdminFamilyDetail(
+          chatId,
+          undefined,
+          String(familyKey || ''),
+          `✅ Added plan *${this.escapeDiagMarkdown(planLabel)}* (\`$${created.sellingPrice} USDT\`).`
+        );
       } catch (err: any) {
         await telegramClient.sendMessage(chatId, `⚠️ *VALIDATION ERROR*\n\n${err.message}\n\nPlease try again:`);
       }
@@ -5758,27 +6264,32 @@ export class AdminHandler {
     messageId: number | undefined,
     notice?: string
   ): Promise<void> {
-    const [globalCfg, supOverrides] = await Promise.all([
+    const [globalCfg, supOverrides, cmdSnapshot] = await Promise.all([
       pricingService.getGlobalPricingSettings(),
       pricingService.listSupplierPricingOverrides(),
+      pricingService.searchPricingCommandCenter({ page: 1, pageSize: 1 }),
     ]);
     const activeMode = globalCfg.markupType || 'AUTO';
     const fixedVal = new Decimal(globalCfg.defaultFixedMarkup || '0.05').toFixed(2);
     const pctVal = new Decimal(globalCfg.defaultPercentMarkup || '0.15').times(100).toFixed(0);
+    const lpAction = globalCfg.lossProtectionAction || 'FREEZE';
     const activeSupOverrides = supOverrides.filter(s => s.pricingMode && s.pricingMarkupValue !== null);
 
     let text =
       (notice ? `${notice}\n\n` : '') +
+      `⚙ *SMART PRICING COMMAND CENTER*\n` +
       `💰 *PRICING CENTER*\n\n` +
-      `⚡ *Active Pricing Precedence:*\n` +
-      `1. *Product Override* (wins always)\n` +
-      `2. *Supplier Override* (per supplier)\n` +
-      `3. *Global Pricing* (default fallback)\n` +
-      `4. *Cost Floor* (zero loss guard)\n\n` +
+      `⚡ *Loss-Proof Pricing Modes:*\n` +
+      `1. *GLOBAL*: \`supplier_cost + global_markup\`\n` +
+      `2. *DYNAMIC OVERRIDE*: \`supplier_cost + global_markup + adjustment\`\n` +
+      `3. *FIXED PRICE*: Pinned retail price guarded by Loss Protection\n` +
+      `4. *Loss Protection*: If \`supplier_cost >= current_sell\` ➔ Auto *${lpAction === 'HIDE' ? 'Hide' : 'Freeze'}*\n\n` +
       `🌐 *Global Rule:*\n` +
       `• Markup Type: *${activeMode === 'FIXED' ? 'Fixed (+USDT)' : activeMode === 'PERCENT' ? 'Percentage (+%)' : 'Auto (Max % / Fixed)'}*\n` +
       `• Fixed Markup: \`+${fixedVal} USDT\`\n` +
-      `• Percent Markup: \`+${pctVal}%\`\n\n` +
+      `• Percent Markup: \`+${pctVal}%\`\n` +
+      `• Loss Guard Action: *${lpAction === 'HIDE' ? '🙈 Hide Product' : '🧊 Freeze Product'}*\n` +
+      `• Frozen Products: *${cmdSnapshot.frozenCount}*\n\n` +
       `🏭 *Supplier Overrides Active:* *${activeSupOverrides.length}*`;
 
     if (activeSupOverrides.length > 0) {
@@ -5810,6 +6321,17 @@ export class AdminHandler {
     const markup = {
       inline_keyboard: [
         ButtonBuilder.buildActionRow([
+          ButtonBuilder.buildButton({ text: 'Search Product', fallbackEmoji: '🔍', style: 'primary', callbackData: 'adm:prc_srch', forceVisible: true }),
+          ButtonBuilder.buildButton({ text: `Frozen (${cmdSnapshot.frozenCount})`, fallbackEmoji: '🧊', style: cmdSnapshot.frozenCount > 0 ? 'danger' : 'default', callbackData: 'adm:prc_frz:1', forceVisible: true }),
+        ]),
+        ButtonBuilder.buildActionRow([
+          ButtonBuilder.buildButton({ text: 'Muse', style: 'default', callbackData: 'adm:prc_sq:Muse', forceVisible: true }),
+          ButtonBuilder.buildButton({ text: 'ChatGPT', style: 'default', callbackData: 'adm:prc_sq:ChatGPT', forceVisible: true }),
+          ButtonBuilder.buildButton({ text: 'Claude', style: 'default', callbackData: 'adm:prc_sq:Claude', forceVisible: true }),
+          ButtonBuilder.buildButton({ text: 'Canva', style: 'default', callbackData: 'adm:prc_sq:Canva', forceVisible: true }),
+          ButtonBuilder.buildButton({ text: 'Spotify', style: 'default', callbackData: 'adm:prc_sq:Spotify', forceVisible: true }),
+        ]),
+        ButtonBuilder.buildActionRow([
           ButtonBuilder.buildButton({
             text: activeMode === 'FIXED' ? '✅ Fixed Mode' : 'Fixed Mode',
             fallbackEmoji: '💲',
@@ -5822,6 +6344,13 @@ export class AdminHandler {
             fallbackEmoji: '📈',
             style: activeMode === 'PERCENT' ? 'success' : 'default',
             callbackData: 'adm:prc_gl_m:PERCENT',
+            forceVisible: true,
+          }),
+          ButtonBuilder.buildButton({
+            text: `Guard: ${lpAction}`,
+            fallbackEmoji: '🛡️',
+            style: 'primary',
+            callbackData: 'adm:prc_lp_tog',
             forceVisible: true,
           }),
         ]),
@@ -5837,6 +6366,73 @@ export class AdminHandler {
       ],
     };
 
+    if (messageId) {
+      await telegramClient.editMessageText(chatId, messageId, text.slice(0, 3900), { reply_markup: markup });
+    } else {
+      await telegramClient.sendMessage(chatId, text.slice(0, 3900), { reply_markup: markup });
+    }
+  }
+
+  private async renderAdminPricingSearchResults(
+    chatId: number,
+    messageId: number | undefined,
+    query: string,
+    frozenOnly = false,
+    page = 1
+  ): Promise<void> {
+    const res = await pricingService.searchPricingCommandCenter({
+      query,
+      frozenOnly,
+      page,
+      pageSize: 8,
+    });
+
+    const title = frozenOnly
+      ? `🧊 *FROZEN PRODUCTS (${res.total})*`
+      : `🔍 *PRICING COMMAND SEARCH: "${this.escapeDiagMarkdown(query || 'ALL')}"* (${res.total})`;
+
+    let text = `${title}\n━━━━━━━━━━━━━━━━━━\n\n`;
+
+    const rows: any[][] = [];
+    if (res.items.length === 0) {
+      text += `_No matching products found._\n`;
+    } else {
+      for (const item of res.items) {
+        const statusBadge = item.isFrozen ? '🧊 FROZEN' : item.isHidden ? '🙈 Hidden' : '🟢 Active';
+        const adjInfo =
+          item.pricingMode === 'DYNAMIC_OVERRIDE' && item.dynamicAdjustment
+            ? ` (${Number(item.dynamicAdjustment) >= 0 ? '+' : ''}${item.dynamicAdjustment})`
+            : '';
+        text +=
+          `📦 *${this.escapeDiagMarkdown(item.name)}* [${statusBadge}]\n` +
+          `• Supplier Cost: \`$${item.supplierCost} USDT\`\n` +
+          `• Current Sell: \`$${item.currentSell} USDT\`\n` +
+          `• Margin: \`${item.marginPercent}%\` | Profit: \`+$${item.profitUsdt} USDT\`\n` +
+          `• Pricing Mode: *${this.escapeDiagMarkdown(item.pricingModeLabel)}${adjInfo}*\n` +
+          `• Supplier Source: \`${this.escapeDiagMarkdown(item.supplierName)}\`\n\n`;
+
+        rows.push(
+          ButtonBuilder.buildActionRow([
+            ButtonBuilder.buildButton({
+              text: `${item.isFrozen ? '🧊 ' : ''}${item.name.slice(0, 22)} • $${item.currentSell} (${item.pricingMode === 'DYNAMIC_OVERRIDE' ? 'DYN' : item.pricingMode === 'FIXED_PRICE' ? 'FIX' : 'GLB'})`,
+              fallbackEmoji: '⚙️',
+              style: item.isFrozen ? 'danger' : item.pricingMode === 'DYNAMIC_OVERRIDE' ? 'success' : 'primary',
+              callbackData: `adm_pr:${item.productId}`,
+              forceVisible: true,
+            }),
+          ])
+        );
+      }
+    }
+
+    rows.push(
+      ButtonBuilder.buildActionRow([
+        ButtonBuilder.buildButton({ text: 'New Search', fallbackEmoji: '🔍', style: 'primary', callbackData: 'adm:prc_srch', forceVisible: true }),
+        ButtonBuilder.buildButton({ text: 'Pricing Center', fallbackEmoji: '⬅️', style: 'default', callbackData: 'adm:price', forceVisible: true }),
+      ])
+    );
+
+    const markup = { inline_keyboard: rows };
     if (messageId) {
       await telegramClient.editMessageText(chatId, messageId, text.slice(0, 3900), { reply_markup: markup });
     } else {
@@ -5952,27 +6548,69 @@ export class AdminHandler {
     productId: string,
     notice?: string
   ): Promise<void> {
-    const product = await db.queryRow<any>('SELECT * FROM supplier_products WHERE id = $1', [productId]);
-    if (!product) {
+    const view = await pricingService.getProductPricingCommandView(productId);
+    if (!view) {
       await telegramClient.sendMessage(chatId, '⚠️ Product not found.');
       return;
     }
 
-    const priceInfo = await pricingService.calculatePrice(productId);
-    const margin = priceInfo.customerUnitPrice.minus(priceInfo.supplierCost);
+    const statusLine = view.isFrozen
+      ? `🧊 *FROZEN* (${this.escapeDiagMarkdown(view.frozenReason || 'Loss protection triggered')})`
+      : view.isHidden
+      ? '🙈 *HIDDEN*'
+      : '🟢 *ACTIVE*';
+
+    const dynamicLine =
+      view.pricingMode === 'DYNAMIC_OVERRIDE' && view.dynamicAdjustment !== null
+        ? `\n• Dynamic Formula: \`$${view.globalBasePrice} (Global Base) ${Number(view.dynamicAdjustment) >= 0 ? '+' : ''} $${view.dynamicAdjustment} (Adj) = $${view.currentSell} USDT\``
+        : `\n• Global Base (\`cost + global_markup\`): \`$${view.globalBasePrice} USDT\``;
+
     const text =
       (notice ? `${notice}\n\n` : '') +
+      `⚙ *SMART PRICING COMMAND — PRODUCT*\n` +
       `💲 *EDIT PRODUCT PRICING*\n\n` +
-      `• Product: *${this.escapeDiagMarkdown(product.original_name)}*\n` +
-      `• Effective Supplier: \`${priceInfo.effectiveSupplierId || 'aitoolshop'}\`\n` +
-      `• Supplier Cost (Admin Only): \`${priceInfo.supplierCost.toFixed(4)} USDT\`\n` +
-      `• Customer Price: \`${priceInfo.customerUnitPrice.toFixed(2)} USDT\`\n` +
-      `• Net Margin / Unit: \`+${margin.toFixed(2)} USDT\`\n` +
-      `• Active Rule: *${priceInfo.ruleApplied}*\n\n` +
-      `Choose a quick markup or set custom pricing:`;
+      `• Product: *${this.escapeDiagMarkdown(view.name)}*\n` +
+      `• Supplier Source: \`${this.escapeDiagMarkdown(view.supplierName)}\` (\`${view.supplierId}\`)\n` +
+      `• Supplier Cost (Admin Only): \`${view.supplierCost} USDT\`\n` +
+      `• Current Sell: \`${view.currentSell} USDT\`\n` +
+      `• Profit: \`+${view.profitUsdt} USDT\`\n` +
+      `• Margin: \`${view.marginPercent}%\` (Markup \`+${view.markupPercent}%\`)\n` +
+      `• Pricing Mode: *${view.pricingModeLabel}*\n` +
+      `• Active Rule: *${view.ruleApplied}*` +
+      dynamicLine +
+      `\n• Status: ${statusLine}\n\n` +
+      `Choose a Smart Pricing mode or quick markup:`;
 
     const markup = {
       inline_keyboard: [
+        ButtonBuilder.buildActionRow([
+          ButtonBuilder.buildButton({
+            text: view.pricingMode === 'GLOBAL' ? '✅ GLOBAL' : 'GLOBAL Mode',
+            fallbackEmoji: '🌐',
+            style: view.pricingMode === 'GLOBAL' ? 'success' : 'default',
+            callbackData: `adm:prc_pm:G:${productId}`,
+            forceVisible: true,
+          }),
+          ButtonBuilder.buildButton({
+            text: view.pricingMode === 'DYNAMIC_OVERRIDE' ? '✅ Dynamic (+Adj)' : 'Dynamic (+Adj)',
+            fallbackEmoji: '⚡',
+            style: view.pricingMode === 'DYNAMIC_OVERRIDE' ? 'success' : 'primary',
+            callbackData: `adm:prc_pe:d:${productId}`,
+            forceVisible: true,
+          }),
+          ButtonBuilder.buildButton({
+            text: 'Dynamic Target',
+            fallbackEmoji: '🎯',
+            style: 'primary',
+            callbackData: `adm:prc_pe:dt:${productId}`,
+            forceVisible: true,
+          }),
+        ]),
+        ButtonBuilder.buildActionRow([
+          ButtonBuilder.buildButton({ text: '⚡ +0.05 Dyn', style: 'primary', callbackData: `adm:prc_da:${productId}:0.05`, forceVisible: true }),
+          ButtonBuilder.buildButton({ text: '⚡ +0.10 Dyn', style: 'primary', callbackData: `adm:prc_da:${productId}:0.10`, forceVisible: true }),
+          ButtonBuilder.buildButton({ text: '⚡ +0.25 Dyn', style: 'primary', callbackData: `adm:prc_da:${productId}:0.25`, forceVisible: true }),
+        ]),
         ButtonBuilder.buildActionRow([
           ButtonBuilder.buildButton({ text: '+0.05 Fixed', style: 'primary', callbackData: `adm_set_fm:${productId}:0.05`, forceVisible: true }),
           ButtonBuilder.buildButton({ text: '+0.10 Fixed', style: 'primary', callbackData: `adm_set_fm:${productId}:0.10`, forceVisible: true }),
@@ -5989,7 +6627,17 @@ export class AdminHandler {
           ButtonBuilder.buildButton({ text: 'Fixed Retail', fallbackEmoji: '💲', style: 'default', callbackData: 'adm:prc_pe:r', forceVisible: true }),
         ]),
         ButtonBuilder.buildActionRow([
+          ButtonBuilder.buildButton({
+            text: view.isFrozen ? 'Unfreeze' : 'Freeze',
+            fallbackEmoji: view.isFrozen ? '🟢' : '🧊',
+            style: view.isFrozen ? 'success' : 'danger',
+            callbackData: `adm:prc_frz_t:${productId}`,
+            forceVisible: true,
+          }),
           ButtonBuilder.buildButton({ text: 'Reset Override', fallbackEmoji: '🔄', style: 'danger', callbackData: `adm_reset_pr:${productId}`, forceVisible: true }),
+        ]),
+        ButtonBuilder.buildActionRow([
+          ButtonBuilder.buildButton({ text: 'Pricing Center', fallbackEmoji: '⚙', style: 'default', callbackData: 'adm:price', forceVisible: true }),
           ButtonBuilder.buildButton({ text: 'Products', fallbackEmoji: '⬅️', style: 'default', callbackData: 'adm:prod:1', forceVisible: true }),
         ]),
       ],
@@ -6760,6 +7408,305 @@ export class AdminHandler {
     rows.push(
       ButtonBuilder.buildActionRow([
         ButtonBuilder.buildButton({ text: 'BACK TO ADMIN', fallbackEmoji: '⬅️', style: 'default', callbackData: 'adm:main', forceVisible: true }),
+      ])
+    );
+
+    const markup = { inline_keyboard: rows };
+    if (messageId) {
+      await telegramClient.editMessageText(chatId, messageId, text.slice(0, 3900), { reply_markup: markup });
+    } else {
+      await telegramClient.sendMessage(chatId, text.slice(0, 3900), { reply_markup: markup });
+    }
+  }
+
+  // ===========================================================================
+  // V3 ADMIN HELPERS: SUPPLIER INTELLIGENCE, CHANNEL ANNOUNCEMENTS, FAMILIES
+  // ===========================================================================
+
+  private async renderAdminSupplierIntelligenceHub(
+    chatId: number,
+    messageId: number | undefined
+  ): Promise<void> {
+    const quickKeywords = ['Muse', 'ChatGPT', 'Claude', 'CapCut', 'Spotify', 'Netflix'];
+    const text =
+      `🧠 *SUPPLIER INTELLIGENCE (ADMIN ONLY)*\n\n` +
+      `Search across all active & future suppliers (AiToolShop, NyStore, Cuppon'sHub, ZFour, AIVault Hub).\n\n` +
+      `Inspect instantly:\n` +
+      `• Master Product & Availability\n` +
+      `• Primary & Backup Suppliers\n` +
+      `• Supplier Costs, Stock & IDs\n` +
+      `• Current Failover Route\n\n` +
+      `Tap a quick keyword below or run a custom search:`;
+
+    const kwButtons = quickKeywords.map(kw =>
+      ButtonBuilder.buildButton({
+        text: `🔎 ${kw}`,
+        style: 'primary',
+        callbackData: `adm:sup_iq:${encodeURIComponent(kw)}`,
+        forceVisible: true,
+      })
+    );
+    const rows: any[][] = [
+      ...ButtonBuilder.buildGrid(kwButtons, 2),
+      ButtonBuilder.buildActionRow([
+        ButtonBuilder.buildButton({ text: 'Custom Keyword Search', fallbackEmoji: '⌨️', style: 'success', callbackData: 'adm:sup_intel_s', forceVisible: true }),
+      ]),
+      ButtonBuilder.buildActionRow([
+        ButtonBuilder.buildButton({ text: 'Supplier Center', fallbackEmoji: '⬅️', style: 'default', callbackData: 'adm:sup', forceVisible: true }),
+        ButtonBuilder.buildButton({ text: 'Control Center', fallbackEmoji: '👑', style: 'default', callbackData: 'adm:main', forceVisible: true }),
+      ]),
+    ];
+
+    const markup = { inline_keyboard: rows };
+    if (messageId) {
+      await telegramClient.editMessageText(chatId, messageId, text, { reply_markup: markup });
+    } else {
+      await telegramClient.sendMessage(chatId, text, { reply_markup: markup });
+    }
+  }
+
+  private async renderAdminSupplierIntelligenceResults(
+    chatId: number,
+    messageId: number | undefined,
+    query: string
+  ): Promise<void> {
+    const report = await supplierEcosystemService.searchSupplierIntelligence({
+      query,
+      includeUnavailable: true,
+      limit: 6,
+    });
+
+    let text =
+      `🧠 *INTELLIGENCE: "${this.escapeDiagMarkdown(report.query)}"*\n` +
+      `Master Matches: \`${report.summary.totalMasterMatches}\` | Mirror Offers: \`${report.summary.totalUnmappedOffers}\` | Suppliers Matched: \`${report.summary.suppliersWithMatches}\`\n\n`;
+
+    if (report.masterProducts.length === 0 && report.unmappedCatalogOffers.length === 0) {
+      text += `_No supplier or master products matched "${this.escapeDiagMarkdown(query)}"._`;
+    } else {
+      for (const m of report.masterProducts.slice(0, 5)) {
+        const p = m.primarySupplier;
+        const backups = m.backupSuppliers
+          .map(b => `${b.supplierName} ($${b.costUsdt ?? 'N/A'}, stk:${b.isUnlimited ? '∞' : (b.stock ?? 0)}, id:${b.supplierProductId})`)
+          .join('; ');
+        const avail = m.productAvailability.customerAvailable ? '✅ LIVE' : '⚠️ OFF/UNAVAIL';
+
+        text +=
+          `📦 *${this.escapeDiagMarkdown(m.masterProduct.displayName)}* (${avail})\n` +
+          `• Primary: *${this.escapeDiagMarkdown(p ? p.supplierName : 'None')}*` +
+          (p ? ` ($\`${p.costUsdt ?? 'N/A'}\`, stk:\`${p.isUnlimited ? '∞' : (p.stock ?? 0)}\`, id:\`${this.escapeDiagMarkdown(p.supplierProductId)}\`)` : '') +
+          `\n` +
+          `• Backups: ${backups ? this.escapeDiagMarkdown(backups) : '_None_'}\n` +
+          `• Route: \`${this.escapeDiagMarkdown(m.currentRoute.routeSummary)}\`\n\n`;
+      }
+
+      if (report.unmappedCatalogOffers.length > 0) {
+        text += `*Unmapped Supplier Offers:*\n`;
+        for (const u of report.unmappedCatalogOffers.slice(0, 4)) {
+          text += `• [${this.escapeDiagMarkdown(u.supplierName)}] ${this.escapeDiagMarkdown(u.name)} — \`$${u.costUsdt ?? 'N/A'}\` | stk:\`${u.isUnlimited ? '∞' : u.stock}\` | id:\`${this.escapeDiagMarkdown(u.supplierProductId)}\`\n`;
+        }
+      }
+    }
+
+    const rows: any[][] = [
+      ButtonBuilder.buildActionRow([
+        ButtonBuilder.buildButton({ text: 'New Search', fallbackEmoji: '🔎', style: 'primary', callbackData: 'adm:sup_intel_s', forceVisible: true }),
+        ButtonBuilder.buildButton({ text: 'Intel Hub', fallbackEmoji: '🧠', style: 'default', callbackData: 'adm:sup_intel', forceVisible: true }),
+      ]),
+      ButtonBuilder.buildActionRow([
+        ButtonBuilder.buildButton({ text: 'Supplier Center', fallbackEmoji: '⬅️', style: 'default', callbackData: 'adm:sup', forceVisible: true }),
+      ]),
+    ];
+
+    const markup = { inline_keyboard: rows };
+    if (messageId) {
+      await telegramClient.editMessageText(chatId, messageId, text.slice(0, 3900), { reply_markup: markup });
+    } else {
+      await telegramClient.sendMessage(chatId, text.slice(0, 3900), { reply_markup: markup });
+    }
+  }
+
+  private async renderAdminChannelAnnouncerHub(
+    chatId: number,
+    messageId: number | undefined,
+    notice?: string
+  ): Promise<void> {
+    const cfg = await channelAnnouncerService.getConfig();
+    let text =
+      (notice ? `${notice}\n\n━━━━━━━━━━━━\n\n` : '') +
+      `🚀 *AUTO CHANNEL ANNOUNCEMENTS*\n\n` +
+      `• Status: *${cfg.enabled ? '✅ Enabled' : '⏸️ Paused'}*\n` +
+      `• Deep Links: *${cfg.includeDeepLink ? '✅ Included' : '❌ Off'}*\n` +
+      `• Target Channels: \`${cfg.channels.length}\`\n` +
+      (cfg.lastAnnouncedAt ? `• Last Sent: \`${cfg.lastAnnouncedAt.slice(0, 16).replace('T', ' ')}Z\`\n\n` : '\n') +
+      `_Automatically broadcasts formatted announcements whenever you create a new product, plan, category, or XERO Exclusive service._\n\n`;
+
+    const rows: any[][] = [
+      ButtonBuilder.buildActionRow([
+        ButtonBuilder.buildButton({
+          text: cfg.enabled ? 'Pause Alerts' : 'Enable Alerts',
+          fallbackEmoji: cfg.enabled ? '⏸️' : '✅',
+          style: cfg.enabled ? 'danger' : 'success',
+          callbackData: 'adm:ch_ann_tog',
+          forceVisible: true,
+        }),
+        ButtonBuilder.buildButton({
+          text: cfg.includeDeepLink ? 'Deep Link: ON' : 'Deep Link: OFF',
+          fallbackEmoji: '🔗',
+          style: 'default',
+          callbackData: 'adm:ch_ann_dl',
+          forceVisible: true,
+        }),
+      ]),
+      ButtonBuilder.buildActionRow([
+        ButtonBuilder.buildButton({ text: 'Add Channel', fallbackEmoji: '➕', style: 'success', callbackData: 'adm:ch_ann_add', forceVisible: true }),
+        ButtonBuilder.buildButton({ text: 'Import Promo Ch', fallbackEmoji: '📥', style: 'primary', callbackData: 'adm:ch_ann_imp', forceVisible: true }),
+      ]),
+      ButtonBuilder.buildActionRow([
+        ButtonBuilder.buildButton({ text: 'Send Test Alert', fallbackEmoji: '📣', style: 'primary', callbackData: 'adm:ch_ann_test', forceVisible: true }),
+      ]),
+    ];
+
+    if (cfg.channels.length === 0) {
+      text += `_No target channels configured yet._`;
+    } else {
+      text += `*Configured Target Channels:*\n`;
+      for (const ch of cfg.channels) {
+        const perm = ch.botIsAdmin && ch.canPostMessages ? '✅ Verified' : '⚠️ Check Bot Admin';
+        text += `• *${this.escapeDiagMarkdown(ch.title)}* (\`${this.escapeDiagMarkdown(ch.channelIdentifier)}\`) — ${perm}\n`;
+        rows.push(
+          ButtonBuilder.buildActionRow([
+            ButtonBuilder.buildButton({
+              text: `Remove ${ch.channelIdentifier.slice(0, 20)}`,
+              fallbackEmoji: '🗑️',
+              style: 'danger',
+              callbackData: `adm:ch_ann_rem:${ch.id}`,
+              forceVisible: true,
+            }),
+          ])
+        );
+      }
+    }
+
+    rows.push(
+      ButtonBuilder.buildActionRow([
+        ButtonBuilder.buildButton({ text: 'Growth Hub', fallbackEmoji: '⬅️', style: 'default', callbackData: 'adm:sec:growth', forceVisible: true }),
+        ButtonBuilder.buildButton({ text: 'Control Center', fallbackEmoji: '👑', style: 'default', callbackData: 'adm:main', forceVisible: true }),
+      ])
+    );
+
+    const markup = { inline_keyboard: rows };
+    if (messageId) {
+      await telegramClient.editMessageText(chatId, messageId, text.slice(0, 3900), { reply_markup: markup });
+    } else {
+      await telegramClient.sendMessage(chatId, text.slice(0, 3900), { reply_markup: markup });
+    }
+  }
+
+  private async renderAdminFamiliesList(
+    chatId: number,
+    messageId: number | undefined,
+    page = 1,
+    notice?: string
+  ): Promise<void> {
+    const pageSize = 6;
+    const res = await catalogFamilyService.listFamilies({ page, pageSize });
+    let text =
+      (notice ? `${notice}\n\n` : '') +
+      `📦 *PRODUCT FAMILIES (Page ${page}/${res.totalPages})*\n\n` +
+      `Grouped customer-facing product families. Tap any family to inspect plans or add a new plan:\n\n`;
+
+    const rows: any[][] = [];
+    if (res.families.length === 0) {
+      text += `_No active product families found._`;
+    } else {
+      for (const fam of res.families) {
+        text += `• 📦 *${this.escapeDiagMarkdown(fam.familyName)}* — ${fam.planCount} Plans (From \`$${fam.minPrice}\`) • ${this.escapeDiagMarkdown(fam.categoryName)}\n`;
+        rows.push(
+          ButtonBuilder.buildActionRow([
+            ButtonBuilder.buildButton({
+              text: `📦 ${fam.familyName} ▸ ${fam.planCount} Plans`.slice(0, 48),
+              style: 'primary',
+              callbackData: `adm:fam_v:${fam.familyKey}`,
+              forceVisible: true,
+            }),
+          ])
+        );
+      }
+    }
+
+    if (res.totalPages > 1) {
+      rows.push(
+        ButtonBuilder.buildActionRow([
+          ButtonBuilder.buildButton({ text: '⬅️ Prev', style: 'default', callbackData: page > 1 ? `adm:fam:${page - 1}` : 'noop', forceVisible: true }),
+          ButtonBuilder.buildButton({ text: `${page}/${res.totalPages}`, style: 'default', callbackData: 'noop', forceVisible: true }),
+          ButtonBuilder.buildButton({ text: 'Next ➡️', style: 'default', callbackData: page < res.totalPages ? `adm:fam:${page + 1}` : 'noop', forceVisible: true }),
+        ])
+      );
+    }
+
+    rows.push(
+      ButtonBuilder.buildActionRow([
+        ButtonBuilder.buildButton({ text: 'Create Product / XERO', fallbackEmoji: '➕', style: 'success', callbackData: 'adm:prod_new', forceVisible: true }),
+        ButtonBuilder.buildButton({ text: 'Store Hub', fallbackEmoji: '⬅️', style: 'default', callbackData: 'adm:sec:store', forceVisible: true }),
+      ])
+    );
+
+    const markup = { inline_keyboard: rows };
+    if (messageId) {
+      await telegramClient.editMessageText(chatId, messageId, text.slice(0, 3900), { reply_markup: markup });
+    } else {
+      await telegramClient.sendMessage(chatId, text.slice(0, 3900), { reply_markup: markup });
+    }
+  }
+
+  private async renderAdminFamilyDetail(
+    chatId: number,
+    messageId: number | undefined,
+    familyKey: string,
+    notice?: string
+  ): Promise<void> {
+    const fam = await catalogFamilyService.getFamilyByKey(familyKey);
+    if (!fam) {
+      await this.renderAdminFamiliesList(chatId, messageId, 1, '⚠️ Family not found.');
+      return;
+    }
+
+    let text =
+      (notice ? `${notice}\n\n` : '') +
+      `📦 *FAMILY: ${this.escapeDiagMarkdown(fam.familyName)}*\n` +
+      `Category: *${this.escapeDiagMarkdown(fam.categoryName)}*\n` +
+      `Plans: \`${fam.planCount}\` | Range: \`$${fam.minPrice} – $${fam.maxPrice} USDT\`\n\n`;
+
+    const rows: any[][] = [];
+    for (const p of fam.plans.slice(0, 8)) {
+      text += `${p.tierBadge} *${this.escapeDiagMarkdown(p.planLabel)}* — \`$${p.sellingPrice} USDT\` (stk: ${p.isUnlimited ? '∞' : p.stock})\n`;
+      rows.push(
+        ButtonBuilder.buildActionRow([
+          ButtonBuilder.buildButton({
+            text: `${p.tierBadge} Price: ${p.planLabel}`.slice(0, 44),
+            style: 'default',
+            callbackData: `adm_pr:${p.id}`,
+            forceVisible: true,
+          }),
+        ])
+      );
+    }
+
+    rows.push(
+      ButtonBuilder.buildActionRow([
+        ButtonBuilder.buildButton({
+          text: 'Add Plan to Family',
+          fallbackEmoji: '➕',
+          style: 'success',
+          callbackData: `adm:fam_plan:${fam.familyKey}`,
+          forceVisible: true,
+        }),
+      ])
+    );
+    rows.push(
+      ButtonBuilder.buildActionRow([
+        ButtonBuilder.buildButton({ text: 'All Families', fallbackEmoji: '⬅️', style: 'default', callbackData: 'adm:fam:1', forceVisible: true }),
+        ButtonBuilder.buildButton({ text: 'Store Hub', fallbackEmoji: '🛍️', style: 'default', callbackData: 'adm:sec:store', forceVisible: true }),
       ])
     );
 

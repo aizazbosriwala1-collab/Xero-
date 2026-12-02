@@ -166,7 +166,7 @@ export function getCategoryKeyboard(
     const cached = menuCache.get(cacheKey);
     if (cached) return cached;
 
-    const pageSize = 6;
+    const pageSize = 10;
     const totalPages = Math.max(1, Math.ceil(categories.length / pageSize));
     const safePage = Math.min(Math.max(1, catPage), totalPages);
     const start = (safePage - 1) * pageSize;
@@ -324,6 +324,204 @@ export function getProductListKeyboard(params: {
   );
 
   return { inline_keyboard: filterNonEmptyRows(rows) };
+  });
+}
+
+/**
+ * Product Family List Inline Buttons (V3 Phase 1 & Phase 3)
+ * Example button: [ 📦 Muse AI ▸ 8 Plans ] -> fam:muse_ai:cat_ai-tools:1
+ */
+export function getFamilyListKeyboard(params: {
+  families: Array<{
+    familyKey: string;
+    familyName: string;
+    iconEmoji?: string;
+    planCount: number;
+    minPrice?: string;
+    isFeatured?: boolean;
+  }>;
+  page: number;
+  totalPages: number;
+  catId: string;
+  lang?: SupportedLanguage;
+  paginationPrefix?: 'cat' | 'feat' | 'srch';
+}): TelegramInlineKeyboardMarkup {
+  return perfTracker.measureRender(() => {
+    const { families, page, totalPages, catId, lang = 'en', paginationPrefix = 'cat' } = params;
+    const rows: TelegramInlineKeyboardButton[][] = [];
+    const safeTotal = Math.max(1, totalPages);
+    const safeCat = (catId || 'all').slice(0, 22);
+
+    for (const fam of families) {
+      const planWord = fam.planCount === 1 ? 'Plan' : 'Plans';
+      const star = fam.isFeatured ? '⭐ ' : '';
+      const label = `📦 ${star}${fam.familyName} ▸ ${fam.planCount} ${planWord}`.slice(0, 52);
+      rows.push(
+        ButtonBuilder.buildActionRow([
+          ButtonBuilder.buildButton({
+            text: label,
+            style: 'primary',
+            callbackData: `fam:${fam.familyKey.slice(0, 22)}:${safeCat}:${page}`,
+            forceVisible: true,
+          }),
+        ])
+      );
+    }
+
+    const prevCb =
+      page > 1
+        ? paginationPrefix === 'cat'
+          ? `cat:${catId}:${page - 1}`
+          : `${paginationPrefix}:${page - 1}`
+        : 'noop';
+    const nextCb =
+      page < safeTotal
+        ? paginationPrefix === 'cat'
+          ? `cat:${catId}:${page + 1}`
+          : `${paginationPrefix}:${page + 1}`
+        : 'noop';
+
+    if (safeTotal > 1) {
+      rows.push(
+        ButtonBuilder.buildActionRow([
+          ButtonBuilder.buildButton({
+            settingKey: 'btn.nav.prev',
+            lang,
+            callbackData: prevCb,
+            disabled: page <= 1,
+            forceVisible: true,
+          }),
+          ButtonBuilder.buildButton({
+            text: `PAGE ${page} / ${safeTotal}`,
+            style: 'default',
+            callbackData: 'noop',
+            forceVisible: true,
+          }),
+          ButtonBuilder.buildButton({
+            settingKey: 'btn.nav.next',
+            lang,
+            callbackData: nextCb,
+            disabled: page >= safeTotal,
+            forceVisible: true,
+          }),
+        ])
+      );
+    }
+
+    rows.push(
+      ButtonBuilder.buildActionRow([
+        ButtonBuilder.buildButton({
+          settingKey: 'btn.cat.search',
+          lang,
+          callbackData: 'm:srch',
+          forceVisible: true,
+        }),
+        ButtonBuilder.buildButton({
+          settingKey: 'btn.nav.back',
+          lang,
+          callbackData: 'm:prod',
+          forceVisible: true,
+        }),
+        ButtonBuilder.buildButton({
+          settingKey: 'btn.nav.home',
+          lang,
+          callbackData: 'm:home',
+          forceVisible: true,
+        }),
+      ])
+    );
+
+    return { inline_keyboard: filterNonEmptyRows(rows) };
+  });
+}
+
+/**
+ * Product Family Plans Selector Keyboard (V3 Phase 1)
+ * Displays structured tier plans inside an opened Product Family:
+ *   🥉 1 Billion Tokens — 2.50 USDT
+ *   🥈 2 Billion Tokens — 4.50 USDT
+ */
+export function getFamilyPlansKeyboard(params: {
+  familyKey: string;
+  plans: Array<{
+    id: string;
+    planLabel: string;
+    tierBadge: string;
+    sellingPrice: string;
+  }>;
+  catId: string;
+  catPage: number;
+  planPage: number;
+  totalPlanPages: number;
+  lang?: SupportedLanguage;
+}): TelegramInlineKeyboardMarkup {
+  return perfTracker.measureRender(() => {
+    const { familyKey, plans, catId, catPage, planPage, totalPlanPages, lang = 'en' } = params;
+    const rows: TelegramInlineKeyboardButton[][] = [];
+    const safeTotal = Math.max(1, totalPlanPages);
+    const safeCat = (catId || 'all').slice(0, 22);
+    const safeFam = familyKey.slice(0, 22);
+
+    for (const plan of plans) {
+      const label = `${plan.tierBadge} ${plan.planLabel} — ${plan.sellingPrice} USDT`.slice(0, 56);
+      rows.push(
+        ButtonBuilder.buildActionRow([
+          ButtonBuilder.buildButton({
+            text: label,
+            style: 'default',
+            callbackData: `p:${plan.id}:${safeCat}:${catPage}`,
+            forceVisible: true,
+          }),
+        ])
+      );
+    }
+
+    if (safeTotal > 1) {
+      rows.push(
+        ButtonBuilder.buildActionRow([
+          ButtonBuilder.buildButton({
+            settingKey: 'btn.nav.prev',
+            lang,
+            callbackData: planPage > 1 ? `famp:${safeFam}:${safeCat}:${catPage}:${planPage - 1}` : 'noop',
+            disabled: planPage <= 1,
+            forceVisible: true,
+          }),
+          ButtonBuilder.buildButton({
+            text: `${planPage} / ${safeTotal}`,
+            style: 'default',
+            callbackData: 'noop',
+            forceVisible: true,
+          }),
+          ButtonBuilder.buildButton({
+            settingKey: 'btn.nav.next',
+            lang,
+            callbackData: planPage < safeTotal ? `famp:${safeFam}:${safeCat}:${catPage}:${planPage + 1}` : 'noop',
+            disabled: planPage >= safeTotal,
+            forceVisible: true,
+          }),
+        ])
+      );
+    }
+
+    const backCb = safeCat === 'srch' ? 'm:srch' : `cat:${safeCat}:${catPage}`;
+    rows.push(
+      ButtonBuilder.buildActionRow([
+        ButtonBuilder.buildButton({
+          settingKey: 'btn.nav.back',
+          lang,
+          callbackData: backCb,
+          forceVisible: true,
+        }),
+        ButtonBuilder.buildButton({
+          settingKey: 'btn.nav.home',
+          lang,
+          callbackData: 'm:home',
+          forceVisible: true,
+        }),
+      ])
+    );
+
+    return { inline_keyboard: filterNonEmptyRows(rows) };
   });
 }
 
@@ -850,6 +1048,10 @@ export function getAdminStoreSectionKeyboard(): TelegramInlineKeyboardMarkup {
           ButtonBuilder.buildButton({ text: 'Categories', fallbackEmoji: '🗂️', style: 'default', callbackData: 'adm:cat', forceVisible: true }),
         ]),
         ButtonBuilder.buildActionRow([
+          ButtonBuilder.buildButton({ text: 'Create Product / XERO', fallbackEmoji: '➕', style: 'success', callbackData: 'adm:prod_new', forceVisible: true }),
+          ButtonBuilder.buildButton({ text: 'Product Families', fallbackEmoji: '📦', style: 'primary', callbackData: 'adm:fam:1', forceVisible: true }),
+        ]),
+        ButtonBuilder.buildActionRow([
           ButtonBuilder.buildButton({ text: 'Pricing Center', fallbackEmoji: '💰', style: 'primary', callbackData: 'adm:price', forceVisible: true }),
           ButtonBuilder.buildButton({ text: 'Product Mapping', fallbackEmoji: '🧠', style: 'primary', callbackData: 'adm:sup_map', forceVisible: true }),
         ]),
@@ -886,10 +1088,13 @@ export function getAdminGrowthSectionKeyboard(): TelegramInlineKeyboardMarkup {
         ]),
         ButtonBuilder.buildActionRow([
           ButtonBuilder.buildButton({ text: 'Auto Promo', fallbackEmoji: '📣', style: 'primary', callbackData: 'adm:promo', forceVisible: true }),
-          ButtonBuilder.buildButton({ text: 'Broadcasts', fallbackEmoji: '📢', style: 'default', callbackData: 'adm:ann', forceVisible: true }),
+          ButtonBuilder.buildButton({ text: 'Channel Alerts', fallbackEmoji: '🚀', style: 'success', callbackData: 'adm:ch_ann', forceVisible: true }),
         ]),
         ButtonBuilder.buildActionRow([
+          ButtonBuilder.buildButton({ text: 'Broadcasts', fallbackEmoji: '📢', style: 'default', callbackData: 'adm:ann', forceVisible: true }),
           ButtonBuilder.buildButton({ text: 'Required Channels', fallbackEmoji: '📡', style: 'default', callbackData: 'adm:ch', forceVisible: true }),
+        ]),
+        ButtonBuilder.buildActionRow([
           ButtonBuilder.buildButton({ text: 'Control Center', fallbackEmoji: '⬅️', style: 'default', callbackData: 'adm:main', forceVisible: true }),
         ]),
       ]),
@@ -913,11 +1118,14 @@ export function getAdminSupplierCenterKeyboard(): TelegramInlineKeyboardMarkup {
           ButtonBuilder.buildButton({ text: 'Suppliers', fallbackEmoji: '🏭', style: 'primary', callbackData: 'adm:sup_list', forceVisible: true }),
         ]),
         ButtonBuilder.buildActionRow([
+          ButtonBuilder.buildButton({ text: 'Supplier Intelligence', fallbackEmoji: '🧠', style: 'success', callbackData: 'adm:sup_intel', forceVisible: true }),
+        ]),
+        ButtonBuilder.buildActionRow([
           ButtonBuilder.buildButton({ text: 'Sync', fallbackEmoji: '🔄', style: 'primary', callbackData: 'adm:sup_sync_hub', forceVisible: true }),
           ButtonBuilder.buildButton({ text: 'Balances', fallbackEmoji: '💰', style: 'default', callbackData: 'adm:sup_bals', forceVisible: true }),
         ]),
         ButtonBuilder.buildActionRow([
-          ButtonBuilder.buildButton({ text: 'Product Mapping', fallbackEmoji: '🧠', style: 'primary', callbackData: 'adm:sup_map', forceVisible: true }),
+          ButtonBuilder.buildButton({ text: 'Product Mapping', fallbackEmoji: '🔗', style: 'primary', callbackData: 'adm:sup_map', forceVisible: true }),
           ButtonBuilder.buildButton({ text: 'Health', fallbackEmoji: '📈', style: 'default', callbackData: 'adm:sup_hlth', forceVisible: true }),
         ]),
         ButtonBuilder.buildActionRow([

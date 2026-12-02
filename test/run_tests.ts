@@ -7542,12 +7542,12 @@ export async function runComprehensiveTests() {
       assert.ok(prodCall, 'm:prod must render Products category menu');
       const rows = prodCall!.body.reply_markup.inline_keyboard as any[][];
       const catButtons = rows.flat().filter((b: any) => String(b.callback_data).startsWith('cat:cat_'));
-      assert.strictEqual(catButtons.length, 6, 'Products screen must show all 6 clean categories');
+      assert.strictEqual(catButtons.length, 9, 'Products screen must show all 9 V3 categories');
       for (const row of rows) {
         assert.ok(row.length <= 2, `Category row must have at most 2 columns, got ${row.length}`);
       }
       const catNames = catButtons.map((b: any) => b.text).join('|');
-      for (const expectedCat of ['AI Tools', 'Design Tools', 'Courses', 'Streaming', 'VPN', 'Gaming']) {
+      for (const expectedCat of ['AI & Bots', 'Streaming', 'Design & Creative', 'VPN & Security', 'Social Media', 'Education', 'Productivity', 'Email Services', 'XERO Exclusive']) {
         assert.ok(catNames.includes(expectedCat), `Missing category "${expectedCat}" in ${catNames}`);
       }
 
@@ -8151,7 +8151,7 @@ export async function runComprehensiveTests() {
       });
       const totalDurationMs = Date.now() - startedAt;
 
-      assert.ok(totalDurationMs >= 450 && totalDurationMs <= 1550, `Boot sequence duration must be ~0.5s-1.5s, got ${totalDurationMs}ms`);
+      assert.ok(totalDurationMs < 500, `V3 instant /start boot sequence duration must be <500ms, got ${totalDurationMs}ms`);
 
       const sends = events.filter(e => e.method === 'sendMessage');
       const edits = events.filter(e => e.method === 'editMessageText');
@@ -11229,6 +11229,233 @@ export async function runComprehensiveTests() {
     }
   });
 
+  // =========================================================================
+  // SMART PRICING COMMAND CENTER & V3 SUITE
+  // =========================================================================
+  currentCategory = 'Smart Pricing Command Center';
+  console.log(`\n--- ${currentCategory} ---`);
+
+  await it('Smart Pricing: GLOBAL, DYNAMIC_OVERRIDE (0.18 + 35% + 0.06 = 0.30 -> auto recalculates on 0.18 -> 0.30), and FIXED_PRICE modes', 'unit', async () => {
+    const adminId = String(config.telegram.adminIds[0]);
+    const prevGlobal = await pricingService.getGlobalPricingSettings();
+    const museId = await insertTestProduct({
+      id: 'sp_muse_dyn_test',
+      name: 'Muse AI 1B',
+      your_cost: 0.18,
+      stock: 50,
+    });
+
+    try {
+      // Configure Global Markup = 35% (PERCENT mode)
+      await pricingService.setGlobalPricingRule(
+        { markupType: 'PERCENT', defaultPercentMarkup: '0.35', defaultFixedMarkup: '0.05' },
+        adminId
+      );
+
+      // 1. GLOBAL mode: 0.18 + 35% = 0.24
+      await pricingService.setProductPricingModeGlobal(museId, adminId);
+      let resolved = await pricingService.calculatePrice(museId);
+      assert.strictEqual(resolved.pricingMode, 'GLOBAL');
+      assert.strictEqual(resolved.supplierCost.toFixed(2), '0.18');
+      assert.strictEqual(resolved.globalBasePrice.toFixed(2), '0.24');
+      assert.strictEqual(resolved.customerUnitPrice.toFixed(2), '0.24');
+
+      // 2. DYNAMIC_OVERRIDE mode: 0.18 + 35% (0.24) + 0.06 = 0.30
+      const dynRes = await pricingService.setProductDynamicOverride(museId, '0.06', 'ADJUSTMENT', adminId);
+      assert.strictEqual(dynRes.globalBase, '0.24');
+      assert.strictEqual(dynRes.adjustment, '0.06');
+      assert.strictEqual(dynRes.currentSell, '0.30');
+
+      resolved = await pricingService.calculatePrice(museId);
+      assert.strictEqual(resolved.pricingMode, 'DYNAMIC_OVERRIDE');
+      assert.strictEqual(resolved.ruleApplied, 'DYNAMIC_OVERRIDE');
+      assert.strictEqual(resolved.customerUnitPrice.toFixed(2), '0.30');
+
+      // 3. Supplier later changes cost: 0.18 -> 0.30
+      // System automatically recalculates: 0.30 + 35% (0.41) + 0.06 = 0.47 (Zero loss!)
+      const evalRes = await pricingService.evaluateProductCostChange({
+        productId: museId,
+        productName: 'Muse AI 1B',
+        supplierId: 'nystore',
+        oldCost: '0.18',
+        newCost: '0.30',
+        notifyAdmins: false,
+      });
+      assert.strictEqual(evalRes.costChanged, true);
+      assert.strictEqual(evalRes.lossProtectionTriggered, false);
+      assert.strictEqual(evalRes.actionTaken, 'RECALCULATED');
+      assert.strictEqual(evalRes.currentSell, '0.47');
+
+      resolved = await pricingService.calculatePrice(museId);
+      assert.strictEqual(resolved.supplierCost.toFixed(2), '0.30');
+      assert.strictEqual(resolved.globalBasePrice.toFixed(2), '0.41');
+      assert.strictEqual(resolved.customerUnitPrice.toFixed(2), '0.47');
+      assert.ok(resolved.customerUnitPrice.greaterThan(resolved.supplierCost), 'Dynamic override must never sell at a loss when cost increases');
+
+      // 4. FIXED_PRICE mode: manual 0.99
+      await pricingService.setFixedRetailPrice(museId, '0.99', adminId);
+      resolved = await pricingService.calculatePrice(museId);
+      assert.strictEqual(resolved.pricingMode, 'FIXED_PRICE');
+      assert.strictEqual(resolved.ruleApplied, 'FIXED_RETAIL');
+      assert.strictEqual(resolved.customerUnitPrice.toFixed(2), '0.99');
+    } finally {
+      await pricingService.setGlobalPricingRule(prevGlobal, adminId).catch(() => {});
+      await db.query('DELETE FROM product_overrides WHERE product_id = $1', [museId]).catch(() => {});
+      await db.query('DELETE FROM supplier_products WHERE id = $1', [museId]).catch(() => {});
+    }
+  });
+
+  await it('Smart Pricing: Loss Protection auto-freezes product and alerts Admin when supplier_cost >= current_sell (4.00 -> 8.00 vs 5.00 sell)', 'mock_integration', async () => {
+    const adminId = String(config.telegram.adminIds[0]);
+    const prevGlobal = await pricingService.getGlobalPricingSettings();
+    const gptId = await insertTestProduct({
+      id: 'sp_chatgpt_loss_guard',
+      name: 'ChatGPT Plus',
+      your_cost: 4.00,
+      stock: 25,
+    });
+
+    const sentAlerts: string[] = [];
+    telegramClient.setTransportOverride(async (method, body) => {
+      if (method === 'sendMessage' && body?.text) {
+        sentAlerts.push(String(body.text));
+      }
+      return { ok: true, result: { message_id: 9951 } };
+    });
+
+    try {
+      await pricingService.setGlobalPricingRule(
+        { lossProtectionAction: 'FREEZE', priceChangeAlertsEnabled: true },
+        adminId
+      );
+      // Admin fixed price at 5.00 when cost was 4.00
+      await pricingService.setFixedRetailPrice(gptId, '5.00', adminId);
+
+      // Supplier cost jumps 4.00 -> 8.00 (Potential Loss: 3.00)
+      const evalRes = await pricingService.evaluateProductCostChange({
+        productId: gptId,
+        productName: 'ChatGPT Plus',
+        supplierId: 'aivaulthub',
+        oldCost: '4.00',
+        newCost: '8.00',
+        notifyAdmins: true,
+      });
+
+      assert.strictEqual(evalRes.lossProtectionTriggered, true);
+      assert.strictEqual(evalRes.actionTaken, 'FROZEN');
+      assert.strictEqual(evalRes.potentialLoss, '3.00');
+      assert.strictEqual(evalRes.alertSent, true);
+      assert.ok(evalRes.alertText?.includes('⚠ PRICE CHANGE DETECTED'));
+      assert.ok(evalRes.alertText?.includes('ChatGPT Plus'));
+      assert.ok(evalRes.alertText?.includes('Old Cost:\n4.00'));
+      assert.ok(evalRes.alertText?.includes('New Cost:\n8.00'));
+      assert.ok(evalRes.alertText?.includes('Current Sell:\n5.00'));
+      assert.ok(evalRes.alertText?.includes('Potential Loss:\n3.00'));
+      assert.ok(evalRes.alertText?.includes('Product Automatically Frozen'));
+      assert.ok(sentAlerts.some(a => a.includes('Product Automatically Frozen')));
+
+      // Verify product is frozen and excluded from customer catalog
+      const itemAfter = await pricingService.getCatalogItemById(gptId);
+      assert.ok(itemAfter);
+      assert.strictEqual(itemAfter!.isFrozen, true);
+      assert.strictEqual(itemAfter!.isAvailable, false, 'Frozen product must not be available to customers');
+
+      const custCatalog = await pricingService.getCatalog({ search: 'ChatGPT Plus', includeHidden: false });
+      assert.ok(!custCatalog.items.some(i => i.id === gptId), 'Frozen product must be hidden from active customer storefront');
+    } finally {
+      telegramClient.setTransportOverride(null);
+      await pricingService.setGlobalPricingRule(prevGlobal, adminId).catch(() => {});
+      await db.query('DELETE FROM product_overrides WHERE product_id = $1', [gptId]).catch(() => {});
+      await db.query('DELETE FROM supplier_products WHERE id = $1', [gptId]).catch(() => {});
+    }
+  });
+
+  await it('Smart Pricing: Auto Recalculation across supplier syncs (NyStore, CupponsHub, ZFour, AIVault Hub, AiToolShop) & Command Center Search', 'mock_integration', async () => {
+    const adminId = String(config.telegram.adminIds[0]);
+    const prevGlobal = await pricingService.getGlobalPricingSettings();
+    const claudeId = await insertTestProduct({
+      id: 'sp_claude_sync_auto',
+      name: 'Claude Pro 1 Month',
+      your_cost: 1.00,
+      stock: 30,
+    });
+
+    const sent: any[] = [];
+    telegramClient.setTransportOverride(async (method, body) => {
+      sent.push({ method, body: JSON.parse(JSON.stringify(body)) });
+      return { ok: true, result: { message_id: 9955 } };
+    });
+
+    try {
+      await pricingService.setGlobalPricingRule(
+        { markupType: 'PERCENT', defaultPercentMarkup: '0.20', lossProtectionAction: 'FREEZE' },
+        adminId
+      );
+      await supplierEcosystemService.assignMappingSlot(
+        {
+          masterProductId: claudeId,
+          slotRank: 1,
+          supplierId: 'cupponshub',
+          supplierProductId: 'ch_claude_1m',
+        },
+        adminId
+      );
+
+      // Set DYNAMIC_OVERRIDE +0.30 (1.00 + 20% = 1.20 + 0.30 = 1.50)
+      await pricingService.setProductDynamicOverride(claudeId, '0.30', 'ADJUSTMENT', adminId);
+      let view = await pricingService.getProductPricingCommandView(claudeId);
+      assert.ok(view);
+      assert.strictEqual(view!.currentSell, '1.50');
+      assert.strictEqual(view!.pricingMode, 'DYNAMIC_OVERRIDE');
+
+      // Cuppon'sHub syncs new cost 1.00 -> 2.00
+      await supplierEcosystemService.mirrorSupplierProducts('cupponshub', [
+        { id: 'ch_claude_1m', name: 'Claude Pro 1 Month', cost: 2.00, stock: 25 },
+      ]);
+
+      // Dynamic price must auto-recalculate: 2.00 + 20% (2.40) + 0.30 = 2.70
+      view = await pricingService.getProductPricingCommandView(claudeId);
+      assert.ok(view);
+      assert.strictEqual(view!.supplierCost, '2.00');
+      assert.strictEqual(view!.globalBasePrice, '2.40');
+      assert.strictEqual(view!.currentSell, '2.70');
+      assert.strictEqual(view!.profitUsdt, '0.70');
+
+      // Command Center Search for "Claude"
+      const searchRes = await pricingService.searchPricingCommandCenter({ query: 'Claude' });
+      const found = searchRes.items.find(i => i.productId === claudeId);
+      assert.ok(found, 'Command Center Search must return Claude product');
+      assert.strictEqual(found!.supplierCost, '2.00');
+      assert.strictEqual(found!.currentSell, '2.70');
+      assert.strictEqual(found!.pricingMode, 'DYNAMIC_OVERRIDE');
+
+      // Test Admin UI Pricing Center & Quick Search callback (adm:prc_sq:Claude)
+      sent.length = 0;
+      await telegramBotRouter.handleUpdate({
+        update_id: 995501,
+        callback_query: {
+          id: 'cb_prc_sq_claude',
+          from: { id: Number(adminId), is_bot: false, first_name: 'Admin' },
+          data: 'adm:prc_sq:Claude',
+          message: { message_id: 9955, chat: { id: Number(adminId), type: 'private' }, date: Math.floor(Date.now() / 1000) },
+        },
+      });
+      const searchUiMsg = sent.map(m => String(m.body?.text || '')).join('\n');
+      assert.ok(searchUiMsg.includes('PRICING COMMAND SEARCH'));
+      assert.ok(searchUiMsg.includes('Claude Pro 1 Month'));
+      assert.ok(searchUiMsg.includes('Supplier Cost: `$2.00 USDT`'));
+      assert.ok(searchUiMsg.includes('Current Sell: `$2.70 USDT`'));
+      assert.ok(searchUiMsg.includes('DYNAMIC OVERRIDE'));
+    } finally {
+      telegramClient.setTransportOverride(null);
+      await pricingService.setGlobalPricingRule(prevGlobal, adminId).catch(() => {});
+      await db.query('DELETE FROM product_supplier_mappings WHERE master_product_id = $1', [claudeId]).catch(() => {});
+      await db.query('DELETE FROM supplier_catalog_mirror WHERE supplier_id = $1 AND supplier_product_id = $2', ['cupponshub', 'ch_claude_1m']).catch(() => {});
+      await db.query('DELETE FROM product_overrides WHERE product_id = $1', [claudeId]).catch(() => {});
+      await db.query('DELETE FROM supplier_products WHERE id = $1', [claudeId]).catch(() => {});
+    }
+  });
+
   // SUMMARY & STATS DYNAMIC COMPUTATION
   const total = testResults.length;
   const passed = testResults.filter(r => r.status === 'PASS').length;
@@ -11271,6 +11498,10 @@ export async function runComprehensiveTests() {
   assert.strictEqual(categorySum, total, 'Inconsistent count: Category sum must strictly equal total tests executed');
 
   if (failed > 0) {
+    console.log('FAILED TESTS DETAILS:');
+    for (const f of testResults.filter(r => r.status === 'FAIL')) {
+      console.log(`- [${f.category}] ${f.name}: ${f.error}`);
+    }
     process.exit(1);
   }
 }

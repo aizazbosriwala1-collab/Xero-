@@ -3,6 +3,7 @@ import { db } from '../../db/index.js';
 import { redis } from '../../services/redis.js';
 import { walletService } from '../../services/wallet.js';
 import { pricingService } from '../../services/pricing.js';
+import { catalogFamilyService } from '../../services/catalogFamily.js';
 import { manualPaymentService } from '../../services/manualPayment.js';
 import { binanceService, BinanceVerificationResult, maskIdentifier } from '../../services/binance.js';
 import { orderService } from '../../services/order.js';
@@ -22,6 +23,8 @@ import {
   getRequiredChannelsGateKeyboard,
   getCategoryKeyboard,
   getProductListKeyboard,
+  getFamilyListKeyboard,
+  getFamilyPlansKeyboard,
   getProductDetailKeyboard,
   getPurchaseConfirmKeyboard,
   getMoreDetailsKeyboard,
@@ -57,6 +60,17 @@ export class CustomerHandler {
     const userId = String(from.id);
     const isAdmin = config.telegram.adminIds.includes(userId);
     const normLang = resolveLanguage(from.language_code);
+    const bootSig = `${from.username || ''}|${from.first_name}|${from.last_name || ''}|${isAdmin ? '1' : '0'}`;
+
+    try {
+      const cachedBoot = await redis.getHot(`user_boot:${userId}`, 4000);
+      if (cachedBoot === bootSig) {
+        const lang = await getUserLanguage(userId);
+        return { userId, isAdmin, lang };
+      }
+    } catch {
+      // Cache miss
+    }
 
     await db.query(
       `INSERT INTO users (id, telegram_id, username, first_name, last_name, language_code, is_admin, created_at, updated_at)
@@ -70,26 +84,32 @@ export class CustomerHandler {
       [userId, from.id, from.username || null, from.first_name, from.last_name || null, normLang, isAdmin]
     );
 
-    await db.query(
-      `INSERT INTO user_profiles (user_id, preferred_language, created_at, updated_at)
-       VALUES ($1, $2, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-       ON CONFLICT (user_id) DO NOTHING`,
-      [userId, normLang]
-    );
-
-    await walletService.getOrCreateWallet(userId);
-    const lang = await getUserLanguage(userId);
+    const [, , lang] = await Promise.all([
+      db.query(
+        `INSERT INTO user_profiles (user_id, preferred_language, created_at, updated_at)
+         VALUES ($1, $2, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+         ON CONFLICT (user_id) DO NOTHING`,
+        [userId, normLang]
+      ),
+      walletService.getOrCreateWallet(userId),
+      getUserLanguage(userId),
+    ]);
+    await redis.set(`user_boot:${userId}`, bootSig, 300).catch(() => {});
     return { userId, isAdmin, lang };
   }
 
   /**
-   * Handle /start command with instant luxury boot experience & smart adaptive progress
+   * Handle /start command with sub-500ms instant boot experience & cache warmup
    */
   public async handleStart(msg: TelegramMessage, referrerCode?: string) {
     if (!msg.from) return;
 
-    // Fast path for direct Channel Auto-Promotion deep links (?start=orders or ?start=orders_<productId>)
-    if (referrerCode === 'orders' || (referrerCode && referrerCode.startsWith('orders_'))) {
+    // Fast path for Channel deep links (?start=shop, ?start=orders, or ?start=orders_<productId>)
+    if (
+      referrerCode === 'shop' ||
+      referrerCode === 'orders' ||
+      (referrerCode && referrerCode.startsWith('orders_'))
+    ) {
       const [, userInfo] = await Promise.all([uiConfigService.ensureLoaded(), this.ensureUser(msg.from)]);
       const { userId, isAdmin, lang } = userInfo;
       const [, maint, membership] = await Promise.all([
@@ -105,6 +125,10 @@ export class CustomerHandler {
         await this.sendRequiredChannelsGate(msg.chat.id, undefined, userId, membership.missingChannels, lang, false);
         return;
       }
+      if (referrerCode === 'shop') {
+        await this.dispatchCallback(msg.chat.id, undefined, userId, 'm:prod', isAdmin);
+        return;
+      }
       if (referrerCode.startsWith('orders_')) {
         const promoProdId = referrerCode.slice('orders_'.length).trim();
         const item = promoProdId ? await pricingService.getCatalogItemById(promoProdId).catch(() => null) : null;
@@ -117,21 +141,10 @@ export class CustomerHandler {
       return;
     }
 
-    // 1. Instant Startup Screen (NO buttons yet, zero silence) + concurrent user/UI initialization
-    const bootStartMs = Date.now();
+    // 1. Instant Startup Screen (NO artificial sleeps, <500ms total response) + concurrent user/UI initialization
     const initialLang = resolveLanguage(msg.from.language_code);
     const buildBootFrame = (statusKey: string, frameLang: SupportedLanguage) =>
       `${t('boot_header', frameLang)}\n\n${t(statusKey, frameLang)}`;
-
-    const paceBootStep = async (stepStartedAt: number, targetStepMs: number) => {
-      const totalElapsed = Date.now() - bootStartMs;
-      if (totalElapsed >= 1300) return;
-      const stepElapsed = Date.now() - stepStartedAt;
-      const remaining = Math.min(targetStepMs - stepElapsed, 1300 - totalElapsed);
-      if (remaining > 15) {
-        await new Promise(resolve => setTimeout(resolve, remaining));
-      }
-    };
 
     const [bootSent, , userInfo] = await Promise.all([
       telegramClient.sendMessage(msg.chat.id, buildBootFrame('boot_step_init', initialLang)),
@@ -141,25 +154,19 @@ export class CustomerHandler {
     const { userId, isAdmin, lang } = userInfo;
     const bootMsgId = bootSent?.result?.message_id;
 
-    // Brief visual beat on initial greeting before first progress transition
-    await paceBootStep(bootStartMs, 130);
-
-    // 2. Smart Progress Step 1: Products cache warm + referral attribution
-    const s1 = Date.now();
+    // 2. Progress Step 1: Categories + Product Family Index warmup + referral attribution
     await Promise.all([
       bootMsgId
         ? telegramClient.editMessageText(msg.chat.id, bootMsgId, buildBootFrame('boot_step_products', lang))
         : Promise.resolve(),
       pricingService.getCategories(true).catch(() => []),
-      pricingService.getCatalog({ featuredOnly: true, page: 1, pageSize: 6 }).catch(() => null),
+      catalogFamilyService.warmCache().catch(() => null),
       referrerCode && referrerCode.startsWith('ref_')
         ? referralService.registerReferral(referrerCode.replace('ref_', '').trim(), userId)
         : Promise.resolve(false),
     ]);
-    await paceBootStep(s1, 145);
 
-    // 3. Smart Progress Step 2: Rewards & Giveaways cache warm + FSM reset
-    const s2 = Date.now();
+    // 3. Progress Step 2: Rewards & Giveaways cache warm + FSM reset
     await Promise.all([
       bootMsgId
         ? telegramClient.editMessageText(msg.chat.id, bootMsgId, buildBootFrame('boot_step_rewards', lang))
@@ -168,10 +175,8 @@ export class CustomerHandler {
       referralService.listRewardTiers({ activeOnly: true }).catch(() => []),
       redis.clearFsmState(userId),
     ]);
-    await paceBootStep(s2, 145);
 
-    // 4. Smart Progress Step 3: Security, Maintenance & Channel Gate verification
-    const s3 = Date.now();
+    // 4. Progress Step 3: Security, Maintenance & Channel Gate verification
     const [, maint, membership, navState] = await Promise.all([
       bootMsgId
         ? telegramClient.editMessageText(msg.chat.id, bootMsgId, buildBootFrame('boot_step_securing', lang))
@@ -195,13 +200,9 @@ export class CustomerHandler {
       return;
     }
 
-    await paceBootStep(s3, 145);
-
     // 5. Workspace Ready beat -> Final compact Home Screen (edits SAME message cleanly)
     if (bootMsgId) {
-      const s4 = Date.now();
       await telegramClient.editMessageText(msg.chat.id, bootMsgId, buildBootFrame('boot_step_ready', lang));
-      await paceBootStep(s4, 155);
     }
 
     const welcomeText = uiConfigService.getText('msg.welcome', lang) || t('welcome', lang);
@@ -310,6 +311,8 @@ export class CustomerHandler {
       'm:srch',
       'srch:',
       'cat:',
+      'fam:',
+      'famp:',
       'p:',
       'qty:',
       'buy:',
@@ -411,12 +414,12 @@ export class CustomerHandler {
       return;
     }
 
-    // Navigation: Categories Grid (Clean max 2-column grid, lightweight copy)
+    // Navigation: Categories Grid (V3 Phase 2: 9 Premium Categories in 2-col grid)
     if (data === 'm:prod' || data.startsWith('catp:')) {
       const catPage = data.startsWith('catp:') ? Math.max(1, parseInt(data.split(':')[1] || '1', 10)) : 1;
-      const [categories, catCounts] = await Promise.all([
+      const [categories, famCounts] = await Promise.all([
         pricingService.getCategories(true),
-        pricingService.getCategoryProductCounts(),
+        catalogFamilyService.getCategoryFamilyCounts(),
       ]);
       const text = uiConfigService.getText('msg.categories_header', lang) || t('categories_header', lang);
       await Promise.all([
@@ -430,7 +433,7 @@ export class CustomerHandler {
           messageId,
           userId,
           text,
-          getCategoryKeyboard(categories, lang, catPage, catCounts.counts),
+          getCategoryKeyboard(categories, lang, catPage, famCounts.counts),
           { skipNavSaveIfEdited: true }
         ),
       ]);
@@ -566,36 +569,45 @@ export class CustomerHandler {
       return;
     }
 
-    // Category / All Products Paginated List
+    // Category / All Products -> V3 Product Families List (Phase 1 & Phase 7)
     if (data.startsWith('cat:')) {
       const [, catId = 'all', pageStr = '1'] = data.split(':');
       const page = Math.max(1, parseInt(pageStr || '1', 10));
-      const isAll = catId === 'all';
+
+      if (catId === 'srch') {
+        const navState = await navigationService.getState(userId);
+        if (navState?.searchQuery) {
+          await this.showSearchResults(chatId, messageId, userId, navState.searchQuery, page, lang);
+          return;
+        }
+      }
+
+      const isAll = catId === 'all' || catId === 'srch';
       const pageSize = 6;
+      const [famPage, categories] = await Promise.all([
+        catalogFamilyService.listFamilies({
+          categoryId: isAll ? undefined : catId,
+          page,
+          pageSize,
+        }),
+        pricingService.getCategories(true),
+      ]);
 
-      const catalog = await pricingService.getCatalog({
-        categoryId: isAll ? undefined : catId,
-        page,
-        pageSize,
-      });
-
-      if (catalog.items.length === 0) {
-        await this.renderMenu(
-          chatId,
-          messageId,
-          userId,
-          '⚠️ No in-stock products are currently available in this category. Check all products or try another category.',
-          getBackHomeKeyboard('m:prod', lang)
-        );
+      if (famPage.families.length === 0) {
+        const emptyText =
+          catId === 'cat_xero-exclusive'
+            ? t('xero_exclusive_empty', lang)
+            : '⚠️ No in-stock products are currently available in this category. Check all products or try another category.';
+        await this.renderMenu(chatId, messageId, userId, emptyText, getBackHomeKeyboard('m:prod', lang));
         return;
       }
 
-      const totalPages = Math.max(1, Math.ceil(catalog.total / pageSize));
-      const categoryTitle = isAll ? 'ALL PRODUCTS' : catalog.items[0]?.category.name || 'PRODUCTS';
+      const catObj = categories.find(c => c.id === catId);
+      const categoryTitle = isAll ? 'ALL PRODUCTS' : catObj?.name || famPage.families[0]?.categoryName || 'PRODUCTS';
       const listHeader =
         `⚡ *${categoryTitle.toUpperCase()}*\n\n` +
-        `Browse our live inventory below. Tap any product to view details and purchase:\n` +
-        `_Showing ${catalog.items.length} of ${catalog.total} items (Page ${page} of ${totalPages})_`;
+        `Select a product family to view available plans & tiers:\n` +
+        `_Showing ${famPage.families.length} of ${famPage.total} families (Page ${page} of ${famPage.totalPages})_`;
 
       await Promise.all([
         navigationService.saveState(userId, {
@@ -609,20 +621,68 @@ export class CustomerHandler {
           messageId,
           userId,
           listHeader,
-          getProductListKeyboard({
-            products: catalog.items.map(p => ({
-              id: p.id,
-              name: p.isFeatured ? `⭐ ${p.name}` : p.name,
-              sellingPrice: p.sellingPrice,
-            })),
+          getFamilyListKeyboard({
+            families: famPage.families,
             page,
-            totalPages,
+            totalPages: famPage.totalPages,
             catId,
             lang,
+            paginationPrefix: 'cat',
           }),
           { skipNavSaveIfEdited: true }
         ),
       ]);
+      return;
+    }
+
+    // Product Family Opened -> Structured Plans / Tiers Selector (Phase 1)
+    if (data.startsWith('fam:') || data.startsWith('famp:')) {
+      const parts = data.split(':');
+      const isPlanPage = data.startsWith('famp:');
+      const familyKey = parts[1] || '';
+      const catId = parts[2] || 'all';
+      const catPage = Math.max(1, parseInt(parts[3] || '1', 10));
+      const planPage = isPlanPage ? Math.max(1, parseInt(parts[4] || '1', 10)) : 1;
+
+      const family = await catalogFamilyService.getFamilyByKey(familyKey);
+      if (!family || family.plans.length === 0) {
+        await this.renderMenu(
+          chatId,
+          messageId,
+          userId,
+          '⚠️ No active plans were found for this product family.',
+          getBackHomeKeyboard(catId === 'srch' ? 'm:srch' : `cat:${catId}:${catPage}`, lang)
+        );
+        return;
+      }
+
+      const planPageSize = 8;
+      const totalPlanPages = Math.max(1, Math.ceil(family.plans.length / planPageSize));
+      const safePlanPage = Math.min(planPage, totalPlanPages);
+      const offset = (safePlanPage - 1) * planPageSize;
+      const pagePlans = family.plans.slice(offset, offset + planPageSize);
+
+      const header =
+        `📦 *${this.escapeMarkdownText(family.familyName)}*\n` +
+        `━━━━━━━━━━━━━━\n` +
+        `Select a plan below:\n` +
+        `_${family.planCount} ${family.planCount === 1 ? 'plan' : 'plans'} available • From $${family.minPrice} USDT_`;
+
+      await this.renderMenu(
+        chatId,
+        messageId,
+        userId,
+        header,
+        getFamilyPlansKeyboard({
+          familyKey: family.familyKey,
+          plans: pagePlans,
+          catId,
+          catPage,
+          planPage: safePlanPage,
+          totalPlanPages,
+          lang,
+        })
+      );
       return;
     }
 
@@ -1705,8 +1765,8 @@ export class CustomerHandler {
     lang: SupportedLanguage
   ) {
     const pageSize = 6;
-    const results = await pricingService.getCatalog({ search: query, page, pageSize });
-    if (results.items.length === 0) {
+    const results = await catalogFamilyService.searchFamilies(query, page, pageSize);
+    if (results.families.length === 0) {
       await this.renderMenu(
         chatId,
         messageId,
@@ -1717,17 +1777,16 @@ export class CustomerHandler {
       return;
     }
 
-    const totalPages = Math.max(1, Math.ceil(results.total / pageSize));
     await this.renderMenu(
       chatId,
       messageId,
       userId,
-      t('search_results', lang, { query, total: results.total, page, totalPages }),
-      getProductListKeyboard({
-        products: results.items.map(p => ({ id: p.id, name: p.name, sellingPrice: p.sellingPrice })),
+      t('search_results', lang, { query, total: results.total, page, totalPages: results.totalPages }),
+      getFamilyListKeyboard({
+        families: results.families,
         page,
-        totalPages,
-        catId: 'all',
+        totalPages: results.totalPages,
+        catId: 'srch',
         lang,
         paginationPrefix: 'srch',
       })

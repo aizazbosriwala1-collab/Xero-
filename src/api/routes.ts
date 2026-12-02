@@ -12,6 +12,7 @@ import { manualPaymentService } from '../services/manualPayment.js';
 import { binanceService } from '../services/binance.js';
 import { walletService } from '../services/wallet.js';
 import { giveawayService } from '../services/giveaway.js';
+import { apiV1Router } from './v1.js';
 import { createLogger } from '../services/logger.js';
 
 const logger = createLogger('ApiRoutes');
@@ -388,3 +389,6 @@ apiRouter.get('/api/giveaways', async (req: Request, res: Response) => {
     res.status(500).json({ error: err.message });
   }
 });
+
+// MASTER XERO API V1 (Website & Partner Integration Layer)
+apiRouter.use('/api/v1', apiV1Router);

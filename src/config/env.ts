@@ -61,6 +61,7 @@ export interface AppConfig {
     manualPaymentsEnabled: boolean;
   };
   adminApiSecret?: string;
+  masterXeroApiKey?: string;
 }
 
 export function parseBoundedClockToleranceSeconds(raw?: string): number {
@@ -249,6 +250,15 @@ export function buildConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     },
   });
 
+  Object.defineProperty(configObj, 'masterXeroApiKey', {
+    enumerable: true,
+    configurable: true,
+    get(): string | undefined {
+      const s = cleanEnvString(env.MASTER_XERO_API_KEY);
+      return s.length > 0 ? s : undefined;
+    },
+  });
+
   return configObj;
 }
 
@@ -326,5 +336,6 @@ export function getSanitizedConfig(): Record<string, unknown> {
     },
     safety: { ...config.safety },
     adminApiSecretConfigured: Boolean(config.adminApiSecret),
+    masterXeroApiKeyConfigured: Boolean(config.masterXeroApiKey),
   };
 }

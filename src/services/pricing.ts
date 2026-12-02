@@ -11,12 +11,16 @@ Decimal.set({ precision: 28, rounding: Decimal.ROUND_HALF_UP });
 
 export type GlobalMarkupType = 'FIXED' | 'PERCENT' | 'AUTO';
 export type SupplierPricingMode = 'FIXED' | 'PERCENT';
+export type ProductPricingMode = 'GLOBAL' | 'DYNAMIC_OVERRIDE' | 'FIXED_PRICE';
+export type LossProtectionAction = 'FREEZE' | 'HIDE';
 
 export interface GlobalPricingSettings {
   markupType?: GlobalMarkupType;
   defaultPercentMarkup?: string;
   defaultFixedMarkup?: string;
   minMarkupFloor?: string;
+  lossProtectionAction?: LossProtectionAction;
+  priceChangeAlertsEnabled?: boolean;
 }
 
 export interface SupplierPricingOverride {
@@ -33,6 +37,7 @@ export interface ResolvedPrice {
   markup: Decimal;
   ruleApplied:
     | 'FIXED_RETAIL'
+    | 'DYNAMIC_OVERRIDE'
     | 'PRODUCT_FIXED_MARKUP'
     | 'PRODUCT_PERCENT_MARKUP'
     | 'SUPPLIER_FIXED_MARKUP'
@@ -40,7 +45,54 @@ export interface ResolvedPrice {
     | 'CATEGORY_RULE'
     | 'GLOBAL_DEFAULT'
     | 'COST_FLOOR';
+  pricingMode: ProductPricingMode;
+  globalBasePrice: Decimal;
+  dynamicAdjustment: Decimal | null;
+  rawCalculatedPrice: Decimal;
+  isLossRisk: boolean;
+  potentialLoss: Decimal;
+  profitUsdt: Decimal;
+  marginPercent: Decimal;
   effectiveSupplierId?: string;
+}
+
+export interface ProductPricingCommandItem {
+  productId: string;
+  name: string;
+  categoryName: string;
+  supplierCost: string;
+  currentSell: string;
+  globalBasePrice: string;
+  dynamicAdjustment: string | null;
+  profitUsdt: string;
+  marginPercent: string;
+  markupPercent: string;
+  pricingMode: ProductPricingMode;
+  pricingModeLabel: string;
+  ruleApplied: string;
+  supplierId: string;
+  supplierName: string;
+  isFrozen: boolean;
+  frozenReason: string | null;
+  isHidden: boolean;
+  isAvailable: boolean;
+}
+
+export interface CostChangeEvaluationResult {
+  productId: string;
+  productName: string;
+  supplierId: string;
+  oldCost: string;
+  newCost: string;
+  costChanged: boolean;
+  previousSell: string;
+  currentSell: string;
+  pricingMode: ProductPricingMode;
+  lossProtectionTriggered: boolean;
+  actionTaken: 'NONE' | 'RECALCULATED' | 'FROZEN' | 'HIDDEN';
+  potentialLoss: string;
+  alertSent: boolean;
+  alertText?: string;
 }
 
 export interface ProductCatalogItem {
@@ -57,6 +109,10 @@ export interface ProductCatalogItem {
   sellingPrice: string; // USDT
   markup: string;
   pricingRule: string;
+  pricingMode?: ProductPricingMode;
+  dynamicAdjustment?: string | null;
+  profitUsdt?: string;
+  marginPercent?: string;
   effectiveSupplierId?: string;
   stock: number;
   isUnlimited: boolean;
@@ -67,6 +123,8 @@ export interface ProductCatalogItem {
   isAvailable: boolean;
   isFeatured: boolean;
   isHidden: boolean;
+  isFrozen?: boolean;
+  frozenReason?: string | null;
   hasActiveSupplier?: boolean;
 }
 
@@ -110,12 +168,60 @@ export class PricingService {
   private readonly catalogVersionKey = 'catalog:ver';
 
   /**
-   * Authoritative 3-Layer Pricing Hierarchy (plus Cost Floor protection):
-   *   1. Product Override (FIXED_RETAIL > PRODUCT_FIXED_MARKUP > PRODUCT_PERCENT_MARKUP)
-   *   2. Supplier Override (SUPPLIER_FIXED_MARKUP | SUPPLIER_PERCENT_MARKUP)
-   *   3. Global Pricing (FIXED | PERCENT | AUTO max floor -> GLOBAL_DEFAULT)
-   *   4. Cost Floor (Never sell below supplier cost)
-   *   5. Round half-up to 2 decimal places
+   * Compute the base price from Supplier Override or Global Pricing (supplier_cost + global_markup)
+   */
+  private computeGlobalOrSupplierBase(
+    cost: Decimal,
+    supplierOverride: SupplierPricingOverride | null | undefined,
+    globalSettings: GlobalPricingSettings
+  ): { basePrice: Decimal; baseRule: 'SUPPLIER_FIXED_MARKUP' | 'SUPPLIER_PERCENT_MARKUP' | 'GLOBAL_DEFAULT' } {
+    if (
+      supplierOverride &&
+      supplierOverride.pricingMode &&
+      supplierOverride.pricingMarkupValue !== null &&
+      supplierOverride.pricingMarkupValue !== undefined
+    ) {
+      const supVal = new Decimal(supplierOverride.pricingMarkupValue);
+      if (supplierOverride.pricingMode === 'FIXED') {
+        return {
+          basePrice: cost.plus(supVal).toDecimalPlaces(2, Decimal.ROUND_HALF_UP),
+          baseRule: 'SUPPLIER_FIXED_MARKUP',
+        };
+      }
+      return {
+        basePrice: cost.times(new Decimal(1).plus(supVal)).toDecimalPlaces(2, Decimal.ROUND_HALF_UP),
+        baseRule: 'SUPPLIER_PERCENT_MARKUP',
+      };
+    }
+
+    const mode: GlobalMarkupType = globalSettings.markupType || 'AUTO';
+    const defaultPct = new Decimal(globalSettings.defaultPercentMarkup || '0.15');
+    const defaultFixed = new Decimal(globalSettings.defaultFixedMarkup || '0.05');
+
+    let rawBase: Decimal;
+    if (mode === 'FIXED') {
+      rawBase = cost.plus(defaultFixed);
+    } else if (mode === 'PERCENT') {
+      rawBase = cost.times(new Decimal(1).plus(defaultPct));
+    } else {
+      const markupFromPct = cost.times(defaultPct);
+      const effectiveMarkup = Decimal.max(markupFromPct, defaultFixed);
+      rawBase = cost.plus(effectiveMarkup);
+    }
+
+    return {
+      basePrice: rawBase.toDecimalPlaces(2, Decimal.ROUND_HALF_UP),
+      baseRule: 'GLOBAL_DEFAULT',
+    };
+  }
+
+  /**
+   * Authoritative Smart Pricing Hierarchy (with Dynamic Override & Cost Floor protection):
+   *   - FIXED_PRICE: fixed_retail_price
+   *   - DYNAMIC_OVERRIDE: (supplier_cost + global_or_supplier_markup) + dynamic_adjustment
+   *   - Legacy product markup: PRODUCT_FIXED_MARKUP / PRODUCT_PERCENT_MARKUP (unless pricing_mode === 'GLOBAL')
+   *   - GLOBAL: Supplier Override -> Global Default (FIXED | PERCENT | AUTO)
+   *   - Cost Floor: Never sell below supplier cost
    */
   private resolvePriceSync(
     latestCost: string | number | null | undefined,
@@ -124,72 +230,94 @@ export class PricingService {
     percentMarkup: string | number | null | undefined,
     supplierOverride: SupplierPricingOverride | null | undefined,
     globalSettings: GlobalPricingSettings,
-    effectiveSupplierId?: string
+    effectiveSupplierId?: string,
+    explicitPricingMode?: string | null,
+    dynamicAdjustmentRaw?: string | number | null
   ): ResolvedPrice {
     const cost = new Decimal(latestCost || '0.0000');
-    let finalPrice: Decimal;
-    let ruleApplied: ResolvedPrice['ruleApplied'];
+    const { basePrice: globalBasePrice, baseRule } = this.computeGlobalOrSupplierBase(
+      cost,
+      supplierOverride,
+      globalSettings
+    );
 
-    if (fixedRetailPrice !== null && fixedRetailPrice !== undefined) {
-      const fixedPrice = new Decimal(fixedRetailPrice);
+    let rawCalculatedPrice: Decimal;
+    let ruleApplied: ResolvedPrice['ruleApplied'];
+    let pricingMode: ProductPricingMode = 'GLOBAL';
+    let dynamicAdjustment: Decimal | null = null;
+
+    const normalizedMode = String(explicitPricingMode || '').toUpperCase();
+
+    if (
+      normalizedMode === 'DYNAMIC_OVERRIDE' ||
+      (normalizedMode !== 'GLOBAL' &&
+        normalizedMode !== 'FIXED_PRICE' &&
+        dynamicAdjustmentRaw !== null &&
+        dynamicAdjustmentRaw !== undefined)
+    ) {
+      dynamicAdjustment = new Decimal(dynamicAdjustmentRaw || '0');
+      rawCalculatedPrice = globalBasePrice.plus(dynamicAdjustment);
+      ruleApplied = 'DYNAMIC_OVERRIDE';
+      pricingMode = 'DYNAMIC_OVERRIDE';
+    } else if (
+      normalizedMode === 'FIXED_PRICE' ||
+      (normalizedMode !== 'GLOBAL' && fixedRetailPrice !== null && fixedRetailPrice !== undefined)
+    ) {
+      const fixedPrice = new Decimal(fixedRetailPrice || '0');
+      pricingMode = 'FIXED_PRICE';
       if (fixedPrice.greaterThan(0)) {
-        finalPrice = fixedPrice;
+        rawCalculatedPrice = fixedPrice;
         ruleApplied = 'FIXED_RETAIL';
       } else {
-        finalPrice = cost;
+        rawCalculatedPrice = fixedPrice;
         ruleApplied = 'COST_FLOOR';
       }
-    } else if (fixedMarkup !== null && fixedMarkup !== undefined) {
-      finalPrice = cost.plus(new Decimal(fixedMarkup));
+    } else if (normalizedMode !== 'GLOBAL' && fixedMarkup !== null && fixedMarkup !== undefined) {
+      rawCalculatedPrice = cost.plus(new Decimal(fixedMarkup));
       ruleApplied = 'PRODUCT_FIXED_MARKUP';
-    } else if (percentMarkup !== null && percentMarkup !== undefined) {
+      pricingMode = 'GLOBAL';
+    } else if (normalizedMode !== 'GLOBAL' && percentMarkup !== null && percentMarkup !== undefined) {
       const pct = new Decimal(percentMarkup);
-      finalPrice = cost.times(new Decimal(1).plus(pct));
+      rawCalculatedPrice = cost.times(new Decimal(1).plus(pct));
       ruleApplied = 'PRODUCT_PERCENT_MARKUP';
-    } else if (
-      supplierOverride &&
-      supplierOverride.pricingMode &&
-      supplierOverride.pricingMarkupValue !== null &&
-      supplierOverride.pricingMarkupValue !== undefined
-    ) {
-      const supVal = new Decimal(supplierOverride.pricingMarkupValue);
-      if (supplierOverride.pricingMode === 'FIXED') {
-        finalPrice = cost.plus(supVal);
-        ruleApplied = 'SUPPLIER_FIXED_MARKUP';
-      } else {
-        finalPrice = cost.times(new Decimal(1).plus(supVal));
-        ruleApplied = 'SUPPLIER_PERCENT_MARKUP';
-      }
+      pricingMode = 'GLOBAL';
     } else {
-      const mode: GlobalMarkupType = globalSettings.markupType || 'AUTO';
-      const defaultPct = new Decimal(globalSettings.defaultPercentMarkup || '0.15');
-      const defaultFixed = new Decimal(globalSettings.defaultFixedMarkup || '0.05');
-
-      if (mode === 'FIXED') {
-        finalPrice = cost.plus(defaultFixed);
-      } else if (mode === 'PERCENT') {
-        finalPrice = cost.times(new Decimal(1).plus(defaultPct));
-      } else {
-        const markupFromPct = cost.times(defaultPct);
-        const effectiveMarkup = Decimal.max(markupFromPct, defaultFixed);
-        finalPrice = cost.plus(effectiveMarkup);
-      }
-      ruleApplied = 'GLOBAL_DEFAULT';
+      rawCalculatedPrice = globalBasePrice;
+      ruleApplied = baseRule;
+      pricingMode = 'GLOBAL';
     }
 
+    const roundedRaw = rawCalculatedPrice.toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+    const isLossRisk = cost.greaterThan(0) && cost.greaterThanOrEqualTo(roundedRaw);
+    const potentialLoss = cost.greaterThan(roundedRaw)
+      ? cost.minus(roundedRaw).toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+      : new Decimal(0);
+
+    let finalPrice = roundedRaw;
     if (finalPrice.lessThan(cost)) {
-      finalPrice = cost;
+      finalPrice = cost.toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
       ruleApplied = 'COST_FLOOR';
     }
 
-    finalPrice = finalPrice.toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
     const markup = finalPrice.minus(cost).toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+    const profitUsdt = finalPrice.minus(cost).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+    const marginPercent = finalPrice.greaterThan(0)
+      ? profitUsdt.dividedBy(finalPrice).times(100).toDecimalPlaces(1, Decimal.ROUND_HALF_UP)
+      : new Decimal(0);
 
     return {
       supplierCost: cost,
       customerUnitPrice: finalPrice,
       markup,
       ruleApplied,
+      pricingMode,
+      globalBasePrice,
+      dynamicAdjustment,
+      rawCalculatedPrice: roundedRaw,
+      isLossRisk,
+      potentialLoss,
+      profitUsdt,
+      marginPercent,
       effectiveSupplierId,
     };
   }
@@ -246,6 +374,12 @@ export class PricingService {
       const d = new Decimal(patch.minMarkupFloor);
       if (d.isNaN() || d.lessThan(0)) throw new Error('Minimum floor must be >= 0 USDT.');
       next.minMarkupFloor = d.toFixed(4);
+    }
+    if (patch.lossProtectionAction && ['FREEZE', 'HIDE'].includes(patch.lossProtectionAction)) {
+      next.lossProtectionAction = patch.lossProtectionAction;
+    }
+    if (patch.priceChangeAlertsEnabled !== undefined) {
+      next.priceChangeAlertsEnabled = Boolean(patch.priceChangeAlertsEnabled);
     }
 
     await db.query(
@@ -424,6 +558,11 @@ export class PricingService {
       redis.del('cat:list:all').catch(() => {}),
       redis.set(this.catalogVersionKey, nextVer, 3600).catch(() => {}),
     ]);
+    void import('./catalogFamily.js')
+      .then(m => {
+        m.catalogFamilyService.invalidateMemorySnapshot();
+      })
+      .catch(() => {});
   }
 
   /**
@@ -469,6 +608,7 @@ export class PricingService {
       FROM supplier_products sp
       LEFT JOIN product_overrides po ON sp.id = po.product_id
       WHERE (po.is_hidden IS NULL OR po.is_hidden = FALSE)
+        AND (po.is_frozen IS NULL OR po.is_frozen = FALSE)
         AND (sp.is_unlimited = TRUE OR sp.latest_stock > 0)
         AND sp.is_available = TRUE
       GROUP BY COALESCE(po.category_id, 'cat_ai-tools')
@@ -488,7 +628,7 @@ export class PricingService {
   }
 
   /**
-   * Calculate effective retail price following strict 3-layer pricing hierarchy + cost floor.
+   * Calculate effective retail price following strict Smart Pricing hierarchy + cost floor.
    */
   public async calculatePrice(productId: string): Promise<ResolvedPrice> {
     const ver = await this.getCatalogVersion();
@@ -502,6 +642,17 @@ export class PricingService {
           customerUnitPrice: new Decimal(parsed.customerUnitPrice),
           markup: new Decimal(parsed.markup),
           ruleApplied: parsed.ruleApplied,
+          pricingMode: parsed.pricingMode || 'GLOBAL',
+          globalBasePrice: new Decimal(parsed.globalBasePrice || parsed.customerUnitPrice),
+          dynamicAdjustment:
+            parsed.dynamicAdjustment !== null && parsed.dynamicAdjustment !== undefined
+              ? new Decimal(parsed.dynamicAdjustment)
+              : null,
+          rawCalculatedPrice: new Decimal(parsed.rawCalculatedPrice || parsed.customerUnitPrice),
+          isLossRisk: Boolean(parsed.isLossRisk),
+          potentialLoss: new Decimal(parsed.potentialLoss || '0'),
+          profitUsdt: new Decimal(parsed.profitUsdt || '0'),
+          marginPercent: new Decimal(parsed.marginPercent || '0'),
           effectiveSupplierId: parsed.effectiveSupplierId,
         };
       } catch {
@@ -515,6 +666,8 @@ export class PricingService {
                 po.fixed_retail_price as "fixedRetailPrice",
                 po.fixed_markup as "fixedMarkup",
                 po.percent_markup as "percentMarkup",
+                po.pricing_mode as "pricingMode",
+                po.dynamic_adjustment as "dynamicAdjustment",
                 po.category_id as "categoryId"
          FROM supplier_products sp
          LEFT JOIN product_overrides po ON sp.id = po.product_id
@@ -539,7 +692,9 @@ export class PricingService {
       row.percentMarkup,
       supOverride,
       globalSettings,
-      effectiveSupplierId
+      effectiveSupplierId,
+      row.pricingMode,
+      row.dynamicAdjustment
     );
 
     await redis.set(
@@ -549,6 +704,14 @@ export class PricingService {
         customerUnitPrice: result.customerUnitPrice.toFixed(2),
         markup: result.markup.toFixed(4),
         ruleApplied: result.ruleApplied,
+        pricingMode: result.pricingMode,
+        globalBasePrice: result.globalBasePrice.toFixed(2),
+        dynamicAdjustment: result.dynamicAdjustment ? result.dynamicAdjustment.toFixed(4) : null,
+        rawCalculatedPrice: result.rawCalculatedPrice.toFixed(2),
+        isLossRisk: result.isLossRisk,
+        potentialLoss: result.potentialLoss.toFixed(2),
+        profitUsdt: result.profitUsdt.toFixed(2),
+        marginPercent: result.marginPercent.toFixed(1),
         effectiveSupplierId,
       }),
       60
@@ -558,7 +721,7 @@ export class PricingService {
   }
 
   /**
-   * Set per-product fixed retail price.
+   * Set per-product fixed retail price (FIXED_PRICE mode).
    */
   public async setFixedRetailPrice(productId: string, price: Decimal | number | string, adminId: string): Promise<void> {
     let priceDec: Decimal;
@@ -571,10 +734,12 @@ export class PricingService {
       throw new Error('Fixed retail price must be a positive number greater than 0.');
     }
     await db.query(
-      `INSERT INTO product_overrides (product_id, fixed_retail_price, updated_at)
-       VALUES ($1, $2, CURRENT_TIMESTAMP)
+      `INSERT INTO product_overrides (product_id, pricing_mode, fixed_retail_price, dynamic_adjustment, updated_at)
+       VALUES ($1, 'FIXED_PRICE', $2, NULL, CURRENT_TIMESTAMP)
        ON CONFLICT (product_id) DO UPDATE SET
+         pricing_mode = 'FIXED_PRICE',
          fixed_retail_price = $2,
+         dynamic_adjustment = NULL,
          fixed_markup = NULL,
          percent_markup = NULL,
          updated_at = CURRENT_TIMESTAMP`,
@@ -584,11 +749,177 @@ export class PricingService {
     await db.query(
       `INSERT INTO admin_audit_logs (id, admin_id, action, target_entity, target_id, details)
        VALUES ($1, $2, 'SET_FIXED_PRICE', 'product', $3, $4)`,
-      [`log_${Date.now()}_${Math.random().toString(36).substring(2, 5)}`, adminId, productId, JSON.stringify({ price: priceDec.toFixed(4) })]
+      [`log_${Date.now()}_${Math.random().toString(36).substring(2, 5)}`, adminId, productId, JSON.stringify({ price: priceDec.toFixed(4), mode: 'FIXED_PRICE' })]
     );
 
     await this.invalidateCatalogCaches(productId);
     logger.info('Admin updated fixed retail price', { productId, price: priceDec.toFixed(4), adminId });
+  }
+
+  /**
+   * Set per-product DYNAMIC_OVERRIDE pricing mode:
+   *   sell = (supplier_cost + global_markup) + adjustment
+   * Supports either direct adjustment ('ADJUSTMENT', e.g. '+0.06') or target selling price ('TARGET_PRICE', e.g. '0.30' where adjustment = 0.30 - base).
+   */
+  public async setProductDynamicOverride(
+    productId: string,
+    value: Decimal | number | string,
+    inputMode: 'ADJUSTMENT' | 'TARGET_PRICE',
+    adminId: string
+  ): Promise<{ adjustment: string; currentSell: string; globalBase: string }> {
+    let valDec: Decimal;
+    try {
+      valDec = new Decimal(value);
+    } catch {
+      throw new Error('Invalid numeric value for Dynamic Override.');
+    }
+    if (!valDec.isFinite()) {
+      throw new Error('Invalid numeric value for Dynamic Override.');
+    }
+
+    const [row, globalSettings, supOverridesMap, prodSupMap] = await Promise.all([
+      db.queryRow<any>('SELECT id, supplier, latest_cost as "latestCost" FROM supplier_products WHERE id = $1', [productId]),
+      this.getGlobalPricingSettings(),
+      this.getSupplierOverridesById(),
+      this.getProductEffectiveSupplierMap(),
+    ]);
+    if (!row) {
+      throw new Error(`Product not found: ${productId}`);
+    }
+
+    const cost = new Decimal(row.latestCost || '0');
+    const effectiveSupplierId = prodSupMap[productId] || row.supplier || 'aitoolshop';
+    const supOverride = supOverridesMap.get(effectiveSupplierId) || null;
+    const { basePrice: globalBase } = this.computeGlobalOrSupplierBase(cost, supOverride, globalSettings);
+
+    let adjustmentDec: Decimal;
+    if (inputMode === 'TARGET_PRICE') {
+      if (valDec.lessThanOrEqualTo(cost)) {
+        throw new Error(`Target price (${valDec.toFixed(2)} USDT) must be greater than supplier cost (${cost.toFixed(2)} USDT).`);
+      }
+      adjustmentDec = valDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).minus(globalBase);
+    } else {
+      adjustmentDec = valDec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+      const resultingSell = globalBase.plus(adjustmentDec).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+      if (cost.greaterThan(0) && resultingSell.lessThanOrEqualTo(cost)) {
+        throw new Error(
+          `Dynamic adjustment (${adjustmentDec.toFixed(2)} USDT) would result in selling price (${resultingSell.toFixed(2)} USDT) <= supplier cost (${cost.toFixed(2)} USDT).`
+        );
+      }
+    }
+
+    await db.query(
+      `INSERT INTO product_overrides (
+         product_id, pricing_mode, dynamic_adjustment, fixed_retail_price, fixed_markup, percent_markup, is_frozen, frozen_reason, updated_at
+       ) VALUES ($1, 'DYNAMIC_OVERRIDE', $2, NULL, NULL, NULL, FALSE, NULL, CURRENT_TIMESTAMP)
+       ON CONFLICT (product_id) DO UPDATE SET
+         pricing_mode = 'DYNAMIC_OVERRIDE',
+         dynamic_adjustment = $2,
+         fixed_retail_price = NULL,
+         fixed_markup = NULL,
+         percent_markup = NULL,
+         is_frozen = FALSE,
+         frozen_reason = NULL,
+         updated_at = CURRENT_TIMESTAMP`,
+      [productId, adjustmentDec.toFixed(4)]
+    );
+
+    const newSell = globalBase.plus(adjustmentDec).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+
+    await db.query(
+      `INSERT INTO admin_audit_logs (id, admin_id, action, target_entity, target_id, details)
+       VALUES ($1, $2, 'SET_DYNAMIC_OVERRIDE', 'product', $3, $4)`,
+      [
+        `log_dyn_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+        adminId,
+        productId,
+        JSON.stringify({
+          inputMode,
+          inputValue: valDec.toFixed(4),
+          adjustment: adjustmentDec.toFixed(4),
+          globalBase: globalBase.toFixed(2),
+          currentSell: newSell.toFixed(2),
+        }),
+      ]
+    );
+
+    await this.invalidateCatalogCaches(productId);
+    logger.info('Admin set DYNAMIC_OVERRIDE pricing', {
+      productId,
+      adjustment: adjustmentDec.toFixed(4),
+      currentSell: newSell.toFixed(2),
+      adminId,
+    });
+
+    return {
+      adjustment: adjustmentDec.toFixed(2),
+      currentSell: newSell.toFixed(2),
+      globalBase: globalBase.toFixed(2),
+    };
+  }
+
+  /**
+   * Switch product to strict GLOBAL pricing mode (supplier_cost + global_markup) and unfreeze if valid.
+   */
+  public async setProductPricingModeGlobal(productId: string, adminId: string): Promise<void> {
+    await db.query(
+      `INSERT INTO product_overrides (
+         product_id, pricing_mode, dynamic_adjustment, fixed_retail_price, fixed_markup, percent_markup, is_frozen, frozen_reason, updated_at
+       ) VALUES ($1, 'GLOBAL', NULL, NULL, NULL, NULL, FALSE, NULL, CURRENT_TIMESTAMP)
+       ON CONFLICT (product_id) DO UPDATE SET
+         pricing_mode = 'GLOBAL',
+         dynamic_adjustment = NULL,
+         fixed_retail_price = NULL,
+         fixed_markup = NULL,
+         percent_markup = NULL,
+         is_frozen = FALSE,
+         frozen_reason = NULL,
+         updated_at = CURRENT_TIMESTAMP`,
+      [productId]
+    );
+
+    await db.query(
+      `INSERT INTO admin_audit_logs (id, admin_id, action, target_entity, target_id, details)
+       VALUES ($1, $2, 'SET_PRICING_MODE_GLOBAL', 'product', $3, '{}')`,
+      [`log_pmg_${Date.now()}_${Math.random().toString(36).substring(2, 5)}`, adminId, productId]
+    );
+
+    await this.invalidateCatalogCaches(productId);
+    logger.info('Admin switched product to GLOBAL pricing mode', { productId, adminId });
+  }
+
+  /**
+   * Freeze or unfreeze a product manually or via Loss Protection.
+   */
+  public async setProductFreezeState(
+    productId: string,
+    isFrozen: boolean,
+    reason: string | null,
+    adminId: string
+  ): Promise<void> {
+    await db.query(
+      `INSERT INTO product_overrides (product_id, is_frozen, frozen_reason, updated_at)
+       VALUES ($1, $2, $3, CURRENT_TIMESTAMP)
+       ON CONFLICT (product_id) DO UPDATE SET
+         is_frozen = $2,
+         frozen_reason = $3,
+         updated_at = CURRENT_TIMESTAMP`,
+      [productId, isFrozen, isFrozen ? reason : null]
+    );
+
+    await db.query(
+      `INSERT INTO admin_audit_logs (id, admin_id, action, target_entity, target_id, details)
+       VALUES ($1, $2, $3, 'product', $4, $5)`,
+      [
+        `log_frz_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+        adminId,
+        isFrozen ? 'FREEZE_PRODUCT' : 'UNFREEZE_PRODUCT',
+        productId,
+        JSON.stringify({ isFrozen, reason }),
+      ]
+    ).catch(() => {});
+
+    await this.invalidateCatalogCaches(productId);
   }
 
   /**
@@ -605,10 +936,12 @@ export class PricingService {
       throw new Error('Fixed markup must be a non-negative number.');
     }
     await db.query(
-      `INSERT INTO product_overrides (product_id, fixed_markup, updated_at)
-       VALUES ($1, $2, CURRENT_TIMESTAMP)
+      `INSERT INTO product_overrides (product_id, pricing_mode, fixed_markup, dynamic_adjustment, updated_at)
+       VALUES ($1, NULL, $2, NULL, CURRENT_TIMESTAMP)
        ON CONFLICT (product_id) DO UPDATE SET
+         pricing_mode = NULL,
          fixed_markup = $2,
+         dynamic_adjustment = NULL,
          fixed_retail_price = NULL,
          percent_markup = NULL,
          updated_at = CURRENT_TIMESTAMP`,
@@ -635,10 +968,12 @@ export class PricingService {
     }
 
     await db.query(
-      `INSERT INTO product_overrides (product_id, percent_markup, updated_at)
-       VALUES ($1, $2, CURRENT_TIMESTAMP)
+      `INSERT INTO product_overrides (product_id, pricing_mode, percent_markup, dynamic_adjustment, updated_at)
+       VALUES ($1, NULL, $2, NULL, CURRENT_TIMESTAMP)
        ON CONFLICT (product_id) DO UPDATE SET
+         pricing_mode = NULL,
          percent_markup = $2,
+         dynamic_adjustment = NULL,
          fixed_retail_price = NULL,
          fixed_markup = NULL,
          updated_at = CURRENT_TIMESTAMP`,
@@ -661,9 +996,13 @@ export class PricingService {
   public async resetPricing(productId: string, adminId: string): Promise<void> {
     await db.query(
       `UPDATE product_overrides
-       SET fixed_retail_price = NULL,
+       SET pricing_mode = 'GLOBAL',
+           dynamic_adjustment = NULL,
+           fixed_retail_price = NULL,
            fixed_markup = NULL,
            percent_markup = NULL,
+           is_frozen = FALSE,
+           frozen_reason = NULL,
            updated_at = CURRENT_TIMESTAMP
        WHERE product_id = $1`,
       [productId]
@@ -677,6 +1016,402 @@ export class PricingService {
 
     await this.invalidateCatalogCaches(productId);
     logger.info('Admin reset product pricing override', { productId, adminId });
+  }
+
+  /**
+   * Evaluate a supplier cost change during sync:
+   *   1. Auto-recalculates GLOBAL and DYNAMIC_OVERRIDE selling prices.
+   *   2. Enforces Loss Protection: if newCost >= currentSell (raw un-clamped selling price),
+   *      automatically Freezes (or Hides) the product so it can NEVER be sold at a loss.
+   *   3. Sends formatted Telegram alert ("⚠ PRICE CHANGE DETECTED") to all configured Admin IDs.
+   */
+  public async evaluateProductCostChange(params: {
+    productId: string;
+    productName?: string;
+    supplierId: string;
+    oldCost: Decimal | number | string;
+    newCost: Decimal | number | string;
+    notifyAdmins?: boolean;
+  }): Promise<CostChangeEvaluationResult> {
+    const oldCostDec = new Decimal(params.oldCost || '0');
+    const newCostDec = new Decimal(params.newCost || '0');
+    const costChanged = !oldCostDec.equals(newCostDec);
+
+    const [row, globalSettings, supOverridesMap, prodSupMap] = await Promise.all([
+      db.queryRow<any>(
+        `SELECT sp.id, sp.supplier, sp.original_name as "originalName",
+                po.display_name_override as "displayNameOverride",
+                po.fixed_retail_price as "fixedRetailPrice",
+                po.fixed_markup as "fixedMarkup",
+                po.percent_markup as "percentMarkup",
+                po.pricing_mode as "pricingMode",
+                po.dynamic_adjustment as "dynamicAdjustment"
+         FROM supplier_products sp
+         LEFT JOIN product_overrides po ON sp.id = po.product_id
+         WHERE sp.id = $1`,
+        [params.productId]
+      ),
+      this.getGlobalPricingSettings(),
+      this.getSupplierOverridesById(),
+      this.getProductEffectiveSupplierMap(),
+    ]);
+
+    const productName =
+      params.productName || row?.displayNameOverride || row?.originalName || params.productId;
+    const effectiveSupplierId = prodSupMap[params.productId] || row?.supplier || params.supplierId || 'aitoolshop';
+    const supOverride = supOverridesMap.get(effectiveSupplierId) || null;
+
+    const prevResolved = this.resolvePriceSync(
+      oldCostDec.toFixed(4),
+      row?.fixedRetailPrice,
+      row?.fixedMarkup,
+      row?.percentMarkup,
+      supOverride,
+      globalSettings,
+      effectiveSupplierId,
+      row?.pricingMode,
+      row?.dynamicAdjustment
+    );
+
+    const nextResolved = this.resolvePriceSync(
+      newCostDec.toFixed(4),
+      row?.fixedRetailPrice,
+      row?.fixedMarkup,
+      row?.percentMarkup,
+      supOverride,
+      globalSettings,
+      effectiveSupplierId,
+      row?.pricingMode,
+      row?.dynamicAdjustment
+    );
+
+    await db.query(
+      `UPDATE supplier_products SET latest_cost = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`,
+      [newCostDec.toFixed(4), params.productId]
+    ).catch(() => {});
+
+    const rawTargetSell = nextResolved.rawCalculatedPrice;
+    const lossRisk = newCostDec.greaterThan(0) && newCostDec.greaterThanOrEqualTo(rawTargetSell);
+    const potentialLoss = newCostDec.greaterThan(rawTargetSell)
+      ? newCostDec.minus(rawTargetSell).toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+      : new Decimal(0);
+
+    let actionTaken: CostChangeEvaluationResult['actionTaken'] = costChanged ? 'RECALCULATED' : 'NONE';
+
+    if (lossRisk) {
+      const lpAction: LossProtectionAction = globalSettings.lossProtectionAction || 'FREEZE';
+      const reason = `Loss protection: New cost (${newCostDec.toFixed(2)} USDT) >= Current sell (${rawTargetSell.toFixed(2)} USDT)`;
+      if (lpAction === 'HIDE') {
+        await db.query(
+          `INSERT INTO product_overrides (product_id, is_hidden, is_frozen, frozen_reason, last_known_cost, updated_at)
+           VALUES ($1, TRUE, TRUE, $2, $3, CURRENT_TIMESTAMP)
+           ON CONFLICT (product_id) DO UPDATE SET
+             is_hidden = TRUE,
+             is_frozen = TRUE,
+             frozen_reason = $2,
+             last_known_cost = $3,
+             updated_at = CURRENT_TIMESTAMP`,
+          [params.productId, reason, newCostDec.toFixed(4)]
+        );
+        actionTaken = 'HIDDEN';
+      } else {
+        await db.query(
+          `INSERT INTO product_overrides (product_id, is_frozen, frozen_reason, last_known_cost, updated_at)
+           VALUES ($1, TRUE, $2, $3, CURRENT_TIMESTAMP)
+           ON CONFLICT (product_id) DO UPDATE SET
+             is_frozen = TRUE,
+             frozen_reason = $2,
+             last_known_cost = $3,
+             updated_at = CURRENT_TIMESTAMP`,
+          [params.productId, reason, newCostDec.toFixed(4)]
+        );
+        actionTaken = 'FROZEN';
+      }
+    } else if (costChanged) {
+      await db.query(
+        `INSERT INTO product_overrides (product_id, last_known_cost, updated_at)
+         VALUES ($1, $2, CURRENT_TIMESTAMP)
+         ON CONFLICT (product_id) DO UPDATE SET
+           last_known_cost = $2,
+           updated_at = CURRENT_TIMESTAMP`,
+        [params.productId, newCostDec.toFixed(4)]
+      ).catch(() => {});
+    }
+
+    await this.invalidateCatalogCaches(params.productId);
+
+    let alertSent = false;
+    let alertText: string | undefined;
+    const shouldAlert =
+      params.notifyAdmins !== false &&
+      globalSettings.priceChangeAlertsEnabled !== false &&
+      (costChanged || lossRisk);
+
+    if (shouldAlert) {
+      if (lossRisk) {
+        const statusLine =
+          actionTaken === 'HIDDEN' ? 'Product Automatically Hidden' : 'Product Automatically Frozen';
+        alertText =
+          `⚠ PRICE CHANGE DETECTED\n\n` +
+          `Product:\n${productName}\n\n` +
+          `Old Cost:\n${oldCostDec.toFixed(2)}\n\n` +
+          `New Cost:\n${newCostDec.toFixed(2)}\n\n` +
+          `Current Sell:\n${rawTargetSell.toFixed(2)}\n\n` +
+          `Potential Loss:\n${potentialLoss.toFixed(2)}\n\n` +
+          `${statusLine}`;
+      } else {
+        alertText =
+          `⚠ PRICE CHANGE DETECTED\n\n` +
+          `Product:\n${productName}\n\n` +
+          `Old Cost:\n${oldCostDec.toFixed(2)}\n\n` +
+          `New Cost:\n${newCostDec.toFixed(2)}\n\n` +
+          `Current Sell:\n${nextResolved.customerUnitPrice.toFixed(2)}\n\n` +
+          `Pricing Mode:\n${nextResolved.pricingMode}\n\n` +
+          `Profit:\n+${nextResolved.profitUsdt.toFixed(2)} USDT (${nextResolved.marginPercent.toFixed(1)}%)`;
+      }
+
+      try {
+        const [{ config }, { telegramClient }] = await Promise.all([
+          import('../config/env.js'),
+          import('../telegram/client.js'),
+        ]);
+        for (const adminChatId of config.telegram.adminIds) {
+          await telegramClient.sendMessage(adminChatId, alertText).catch(() => {});
+          alertSent = true;
+        }
+      } catch {
+        // Ignore transport error during background sync
+      }
+
+      await db.query(
+        `INSERT INTO admin_audit_logs (id, admin_id, action, target_entity, target_id, details)
+         VALUES ($1, 'SYSTEM_SYNC', 'SUPPLIER_PRICE_CHANGE_ALERT', 'product', $2, $3)`,
+        [
+          `log_pca_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+          params.productId,
+          JSON.stringify({
+            productName,
+            supplierId: params.supplierId,
+            oldCost: oldCostDec.toFixed(4),
+            newCost: newCostDec.toFixed(4),
+            previousSell: prevResolved.rawCalculatedPrice.toFixed(2),
+            currentSell: rawTargetSell.toFixed(2),
+            lossProtectionTriggered: lossRisk,
+            actionTaken,
+            potentialLoss: potentialLoss.toFixed(2),
+          }),
+        ]
+      ).catch(() => {});
+    }
+
+    return {
+      productId: params.productId,
+      productName,
+      supplierId: effectiveSupplierId,
+      oldCost: oldCostDec.toFixed(2),
+      newCost: newCostDec.toFixed(2),
+      costChanged,
+      previousSell: prevResolved.rawCalculatedPrice.toFixed(2),
+      currentSell: lossRisk ? rawTargetSell.toFixed(2) : nextResolved.customerUnitPrice.toFixed(2),
+      pricingMode: nextResolved.pricingMode,
+      lossProtectionTriggered: lossRisk,
+      actionTaken,
+      potentialLoss: potentialLoss.toFixed(2),
+      alertSent,
+      alertText,
+    };
+  }
+
+  private formatPricingModeLabel(mode: ProductPricingMode, ruleApplied: string): string {
+    if (mode === 'DYNAMIC_OVERRIDE') return 'DYNAMIC OVERRIDE';
+    if (mode === 'FIXED_PRICE') return 'FIXED PRICE';
+    if (ruleApplied === 'PRODUCT_FIXED_MARKUP' || ruleApplied === 'PRODUCT_PERCENT_MARKUP') {
+      return 'GLOBAL (Product Markup)';
+    }
+    return 'GLOBAL';
+  }
+
+  /**
+   * Get complete Smart Pricing Command Center view for a single product.
+   */
+  public async getProductPricingCommandView(productId: string): Promise<ProductPricingCommandItem | null> {
+    const [row, globalSettings, supOverridesMap, prodSupMap] = await Promise.all([
+      db.queryRow<any>(
+        `SELECT sp.id, sp.supplier, sp.original_name as "originalName",
+                sp.latest_cost as "latestCost",
+                sp.is_available as "isAvailable",
+                po.display_name_override as "displayNameOverride",
+                po.fixed_retail_price as "fixedRetailPrice",
+                po.fixed_markup as "fixedMarkup",
+                po.percent_markup as "percentMarkup",
+                po.pricing_mode as "pricingMode",
+                po.dynamic_adjustment as "dynamicAdjustment",
+                po.is_frozen as "isFrozen",
+                po.frozen_reason as "frozenReason",
+                po.is_hidden as "isHidden",
+                pc.name as "catName"
+         FROM supplier_products sp
+         LEFT JOIN product_overrides po ON sp.id = po.product_id
+         LEFT JOIN product_categories pc ON po.category_id = pc.id
+         WHERE sp.id = $1`,
+        [productId]
+      ),
+      this.getGlobalPricingSettings(),
+      this.getSupplierOverridesById(),
+      this.getProductEffectiveSupplierMap(),
+    ]);
+    if (!row) return null;
+
+    const effectiveSupplierId = prodSupMap[row.id] || row.supplier || 'aitoolshop';
+    const supOverride = supOverridesMap.get(effectiveSupplierId) || null;
+    const priceCalc = this.resolvePriceSync(
+      row.latestCost,
+      row.fixedRetailPrice,
+      row.fixedMarkup,
+      row.percentMarkup,
+      supOverride,
+      globalSettings,
+      effectiveSupplierId,
+      row.pricingMode,
+      row.dynamicAdjustment
+    );
+
+    const cost = priceCalc.supplierCost;
+    const sell = priceCalc.customerUnitPrice;
+    const profit = sell.minus(cost);
+    const markupPct = cost.greaterThan(0)
+      ? profit.dividedBy(cost).times(100).toDecimalPlaces(1, Decimal.ROUND_HALF_UP)
+      : new Decimal(0);
+
+    return {
+      productId: row.id,
+      name: row.displayNameOverride || row.originalName,
+      categoryName: row.catName || 'AI & Bots',
+      supplierCost: cost.toFixed(2),
+      currentSell: sell.toFixed(2),
+      globalBasePrice: priceCalc.globalBasePrice.toFixed(2),
+      dynamicAdjustment: priceCalc.dynamicAdjustment ? priceCalc.dynamicAdjustment.toFixed(2) : null,
+      profitUsdt: profit.toFixed(2),
+      marginPercent: priceCalc.marginPercent.toFixed(1),
+      markupPercent: markupPct.toFixed(1),
+      pricingMode: priceCalc.pricingMode,
+      pricingModeLabel: this.formatPricingModeLabel(priceCalc.pricingMode, priceCalc.ruleApplied),
+      ruleApplied: priceCalc.ruleApplied,
+      supplierId: effectiveSupplierId,
+      supplierName: supOverride?.supplierName || effectiveSupplierId,
+      isFrozen: Boolean(row.isFrozen),
+      frozenReason: row.frozenReason || null,
+      isHidden: Boolean(row.isHidden),
+      isAvailable: Boolean(row.isAvailable) && !Boolean(row.isFrozen),
+    };
+  }
+
+  /**
+   * Search products inside the Admin Smart Pricing Command Center (e.g. Muse, ChatGPT, Claude, Canva, Spotify).
+   */
+  public async searchPricingCommandCenter(params: {
+    query?: string;
+    frozenOnly?: boolean;
+    modeFilter?: ProductPricingMode;
+    page?: number;
+    pageSize?: number;
+  } = {}): Promise<{ items: ProductPricingCommandItem[]; total: number; frozenCount: number }> {
+    const page = Math.max(1, params.page || 1);
+    const pageSize = Math.min(50, Math.max(1, params.pageSize || 8));
+    const offset = (page - 1) * pageSize;
+
+    const [rowsRes, frozenCountRes, globalSettings, supOverridesMap, prodSupMap] = await Promise.all([
+      db.query<any>(
+        `SELECT sp.id, sp.supplier, sp.original_name as "originalName",
+                sp.latest_cost as "latestCost",
+                sp.is_available as "isAvailable",
+                po.display_name_override as "displayNameOverride",
+                po.fixed_retail_price as "fixedRetailPrice",
+                po.fixed_markup as "fixedMarkup",
+                po.percent_markup as "percentMarkup",
+                po.pricing_mode as "pricingMode",
+                po.dynamic_adjustment as "dynamicAdjustment",
+                po.is_frozen as "isFrozen",
+                po.frozen_reason as "frozenReason",
+                po.is_hidden as "isHidden",
+                pc.name as "catName"
+         FROM supplier_products sp
+         LEFT JOIN product_overrides po ON sp.id = po.product_id
+         LEFT JOIN product_categories pc ON po.category_id = pc.id
+         ORDER BY po.is_frozen DESC NULLS LAST, sp.original_name ASC`
+      ),
+      db.queryRow<{ count: string }>(
+        `SELECT COUNT(*) as count FROM product_overrides WHERE is_frozen = TRUE`
+      ),
+      this.getGlobalPricingSettings(),
+      this.getSupplierOverridesById(),
+      this.getProductEffectiveSupplierMap(),
+    ]);
+
+    const q = String(params.query || '').trim().toLowerCase();
+    const mapped: ProductPricingCommandItem[] = [];
+
+    for (const row of rowsRes.rows) {
+      const name = String(row.displayNameOverride || row.originalName || '');
+      const effectiveSupplierId = prodSupMap[row.id] || row.supplier || 'aitoolshop';
+      const supOverride = supOverridesMap.get(effectiveSupplierId) || null;
+      const supplierName = supOverride?.supplierName || effectiveSupplierId;
+
+      if (q) {
+        const hay = `${name} ${row.originalName || ''} ${row.catName || ''} ${supplierName} ${row.id}`.toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
+      if (params.frozenOnly && !row.isFrozen) continue;
+
+      const priceCalc = this.resolvePriceSync(
+        row.latestCost,
+        row.fixedRetailPrice,
+        row.fixedMarkup,
+        row.percentMarkup,
+        supOverride,
+        globalSettings,
+        effectiveSupplierId,
+        row.pricingMode,
+        row.dynamicAdjustment
+      );
+
+      if (params.modeFilter && priceCalc.pricingMode !== params.modeFilter) continue;
+
+      const cost = priceCalc.supplierCost;
+      const sell = priceCalc.customerUnitPrice;
+      const profit = sell.minus(cost);
+      const markupPct = cost.greaterThan(0)
+        ? profit.dividedBy(cost).times(100).toDecimalPlaces(1, Decimal.ROUND_HALF_UP)
+        : new Decimal(0);
+
+      mapped.push({
+        productId: row.id,
+        name,
+        categoryName: row.catName || 'AI & Bots',
+        supplierCost: cost.toFixed(2),
+        currentSell: sell.toFixed(2),
+        globalBasePrice: priceCalc.globalBasePrice.toFixed(2),
+        dynamicAdjustment: priceCalc.dynamicAdjustment ? priceCalc.dynamicAdjustment.toFixed(2) : null,
+        profitUsdt: profit.toFixed(2),
+        marginPercent: priceCalc.marginPercent.toFixed(1),
+        markupPercent: markupPct.toFixed(1),
+        pricingMode: priceCalc.pricingMode,
+        pricingModeLabel: this.formatPricingModeLabel(priceCalc.pricingMode, priceCalc.ruleApplied),
+        ruleApplied: priceCalc.ruleApplied,
+        supplierId: effectiveSupplierId,
+        supplierName,
+        isFrozen: Boolean(row.isFrozen),
+        frozenReason: row.frozenReason || null,
+        isHidden: Boolean(row.isHidden),
+        isAvailable: Boolean(row.isAvailable) && !Boolean(row.isFrozen),
+      });
+    }
+
+    return {
+      items: mapped.slice(offset, offset + pageSize),
+      total: mapped.length,
+      frozenCount: parseInt(frozenCountRes?.count || '0', 10),
+    };
   }
 
   /**
@@ -707,9 +1442,13 @@ export class PricingService {
                 po.fixed_retail_price as "fixedRetailPrice",
                 po.fixed_markup as "fixedMarkup",
                 po.percent_markup as "percentMarkup",
+                po.pricing_mode as "pricingMode",
+                po.dynamic_adjustment as "dynamicAdjustment",
                 po.display_name_override as "displayNameOverride",
                 po.description_override as "descriptionOverride",
                 po.is_hidden as "isHidden",
+                po.is_frozen as "isFrozen",
+                po.frozen_reason as "frozenReason",
                 po.is_featured as "isFeatured",
                 pc.id as "catId", pc.slug as "catSlug", pc.name as "catName"
          FROM supplier_products sp
@@ -734,9 +1473,12 @@ export class PricingService {
       row.percentMarkup,
       supOverride,
       globalSettings,
-      effectiveSupplierId
+      effectiveSupplierId,
+      row.pricingMode,
+      row.dynamicAdjustment
     );
 
+    const isFrozen = Boolean(row.isFrozen);
     const item: ProductCatalogItem = {
       id: row.id,
       supplierProductId: row.supplierProductId,
@@ -751,6 +1493,10 @@ export class PricingService {
       sellingPrice: priceCalc.customerUnitPrice.toFixed(2),
       markup: priceCalc.markup.toFixed(4),
       pricingRule: priceCalc.ruleApplied,
+      pricingMode: priceCalc.pricingMode,
+      dynamicAdjustment: priceCalc.dynamicAdjustment ? priceCalc.dynamicAdjustment.toFixed(2) : null,
+      profitUsdt: priceCalc.profitUsdt.toFixed(2),
+      marginPercent: priceCalc.marginPercent.toFixed(1),
       effectiveSupplierId,
       stock: row.latestStock || 0,
       isUnlimited: Boolean(row.isUnlimited),
@@ -758,9 +1504,11 @@ export class PricingService {
       supplierType: row.supplierType || 'account',
       duration: row.duration || '1 Month',
       warrantySummary: row.warrantySummary || 'Full duration warranty',
-      isAvailable: Boolean(row.isAvailable),
+      isAvailable: Boolean(row.isAvailable) && !isFrozen,
       isFeatured: Boolean(row.isFeatured),
       isHidden: Boolean(row.isHidden),
+      isFrozen,
+      frozenReason: row.frozenReason || null,
       hasActiveSupplier: !blockedIds.has(row.id),
     };
     await redis.set(itemCacheKey, JSON.stringify(item), 60).catch(() => {});
@@ -782,6 +1530,7 @@ export class PricingService {
 
     const isAll = !catId || catId === 'all';
     let whereClause = `WHERE (po.is_hidden IS NULL OR po.is_hidden = FALSE)
+      AND (po.is_frozen IS NULL OR po.is_frozen = FALSE)
       AND (sp.is_unlimited = TRUE OR sp.latest_stock > 0)
       AND sp.is_available = TRUE`;
     const queryParams: any[] = [];
@@ -841,6 +1590,7 @@ export class PricingService {
 
     if (!params.includeHidden) {
       whereClause += ` AND (po.is_hidden IS NULL OR po.is_hidden = FALSE)`;
+      whereClause += ` AND (po.is_frozen IS NULL OR po.is_frozen = FALSE)`;
       whereClause += ` AND (sp.is_unlimited = TRUE OR sp.latest_stock > 0)`;
       whereClause += ` AND sp.is_available = TRUE`;
       blockedIds = await supplierEcosystemService.getDisabledExclusiveProductIds().catch(() => new Set<string>());
@@ -879,9 +1629,13 @@ export class PricingService {
              po.fixed_retail_price as "fixedRetailPrice",
              po.fixed_markup as "fixedMarkup",
              po.percent_markup as "percentMarkup",
+             po.pricing_mode as "pricingMode",
+             po.dynamic_adjustment as "dynamicAdjustment",
              po.display_name_override as "displayNameOverride",
              po.description_override as "descriptionOverride",
              po.is_hidden as "isHidden",
+             po.is_frozen as "isFrozen",
+             po.frozen_reason as "frozenReason",
              po.is_featured as "isFeatured",
              pc.id as "catId", pc.slug as "catSlug", pc.name as "catName"
       FROM supplier_products sp
@@ -946,8 +1700,11 @@ export class PricingService {
         r.percentMarkup,
         supOverride,
         globalSettings,
-        effectiveSupplierId
+        effectiveSupplierId,
+        r.pricingMode,
+        r.dynamicAdjustment
       );
+      const isFrozen = Boolean(r.isFrozen);
       return {
         id: r.id,
         supplierProductId: r.supplierProductId,
@@ -962,6 +1719,10 @@ export class PricingService {
         sellingPrice: priceCalc.customerUnitPrice.toFixed(2),
         markup: priceCalc.markup.toFixed(4),
         pricingRule: priceCalc.ruleApplied,
+        pricingMode: priceCalc.pricingMode,
+        dynamicAdjustment: priceCalc.dynamicAdjustment ? priceCalc.dynamicAdjustment.toFixed(2) : null,
+        profitUsdt: priceCalc.profitUsdt.toFixed(2),
+        marginPercent: priceCalc.marginPercent.toFixed(1),
         effectiveSupplierId,
         stock: r.latestStock || 0,
         isUnlimited: Boolean(r.isUnlimited),
@@ -969,9 +1730,11 @@ export class PricingService {
         supplierType: r.supplierType || 'account',
         duration: r.duration || '1 Month',
         warrantySummary: r.warrantySummary || 'Full duration warranty',
-        isAvailable: Boolean(r.isAvailable),
+        isAvailable: Boolean(r.isAvailable) && !isFrozen,
         isFeatured: Boolean(r.isFeatured),
         isHidden: Boolean(r.isHidden),
+        isFrozen,
+        frozenReason: r.frozenReason || null,
         hasActiveSupplier: !blockedIds.has(r.id),
       };
     });

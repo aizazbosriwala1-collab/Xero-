@@ -67,9 +67,19 @@ export const translations: Record<SupportedLanguage, Record<string, string>> = {
     categories_header: '🛍 *Products*\n\nSelect a category:',
     featured_header: '🔥 *Featured Tools* (Page {page} of {totalPages})',
     featured_empty: '🔥 *Featured Tools*\n\nNo featured items right now. Browse all products below.',
-    search_prompt: '🔎 *Search*\n\nType a product name or keyword (e.g. ChatGPT, Canva, Netflix):',
-    search_results: '🔎 *Results for "{query}"*\n\nFound *{total}* items (Page {page}/{totalPages}):',
+    search_prompt: '🔎 *Search*\n\nType a product name or keyword (e.g. Muse, ChatGPT, Canva, Spotify):',
+    search_results: '🔎 *Results for "{query}"*\n\nFound *{total}* product families (Page {page}/{totalPages}):',
     search_empty: '🔎 *No Results*\n\nNothing matched `"{query}"`. Try another keyword or browse categories.',
+    xero_exclusive_empty:
+      '👑 *XERO EXCLUSIVE*\n\n' +
+      'First-party flagship services built by Master XERO:\n\n' +
+      '• 🤖 *XERO AI*\n' +
+      '• 📧 *XERO Mail*\n' +
+      '• ☁️ *XERO Cloud*\n' +
+      '• 🖥️ *XERO VPS*\n' +
+      '• 👑 *XERO Premium*\n' +
+      '• 🔌 *XERO API Access*\n\n' +
+      '_New XERO Exclusive releases will appear here as soon as they launch._',
     wallet_info: '💳 *Wallet*\n\n💰 *Balance:* `{balance} USDT`\n🔒 *Locked:* `{locked} USDT`',
     wallet_history_header: '📜 *Transactions*\n\n',
     wallet_history_empty: '📜 *Transactions*\n\nNo transactions yet.',
@@ -153,8 +163,18 @@ export const translations: Record<SupportedLanguage, Record<string, string>> = {
     featured_header: '🔥 *نمایاں ٹولز* (صفحہ {page} از {totalPages})',
     featured_empty: '🔥 *نمایاں ٹولز*\n\nاس وقت کوئی نمایاں آئٹم نہیں۔ تمام پروڈکٹس نیچے دیکھیں۔',
     search_prompt: '🔎 *تلاش*\n\nپروڈکٹ کا نام لکھیں (مثلاً ChatGPT, Canva, Netflix):',
-    search_results: '🔎 *نتائج: "{query}"*\n\n*{total}* آئٹمز ملے (صفحہ {page}/{totalPages}):',
+    search_results: '🔎 *نتائج: "{query}"*\n\n*{total}* پروڈکٹ فیملیز ملیں (صفحہ {page}/{totalPages}):',
     search_empty: '🔎 *کوئی نتیجہ نہیں*\n\n`"{query}"` کے لیے کچھ نہیں ملا۔',
+    xero_exclusive_empty:
+      '👑 *XERO EXCLUSIVE*\n\n' +
+      'ماسٹر زیرو کی خصوصی فرسٹ پارٹی سروسز:\n\n' +
+      '• 🤖 *XERO AI*\n' +
+      '• 📧 *XERO Mail*\n' +
+      '• ☁️ *XERO Cloud*\n' +
+      '• 🖥️ *XERO VPS*\n' +
+      '• 👑 *XERO Premium*\n' +
+      '• 🔌 *XERO API Access*\n\n' +
+      '_نئی سروسز لانچ ہوتے ہی یہاں دستیاب ہوں گی۔_',
     wallet_info: '💳 *والٹ*\n\n💰 *بیلنس:* `{balance} USDT`\n🔒 *لاک:* `{locked} USDT`',
     wallet_history_header: '📜 *لین دین*\n\n',
     wallet_history_empty: '📜 *لین دین*\n\nابھی کوئی لین دین موجود نہیں۔',
@@ -238,8 +258,18 @@ export const translations: Record<SupportedLanguage, Record<string, string>> = {
     featured_header: '🔥 *Featured Tools* (Page {page}/{totalPages})',
     featured_empty: '🔥 *Featured Tools*\n\nAbhi koi featured item nahi hai. Neeche sab products dekhein.',
     search_prompt: '🔎 *Search*\n\nProduct ka naam likhein (jaise ChatGPT, Canva, Netflix):',
-    search_results: '🔎 *Results: "{query}"*\n\n*{total}* items mile (Page {page}/{totalPages}):',
+    search_results: '🔎 *Results: "{query}"*\n\n*{total}* product families mile (Page {page}/{totalPages}):',
     search_empty: '🔎 *Koi Result Nahi*\n\n`"{query}"` se koi item match nahi hua.',
+    xero_exclusive_empty:
+      '👑 *XERO EXCLUSIVE*\n\n' +
+      'Master XERO ki flagship services:\n\n' +
+      '• 🤖 *XERO AI*\n' +
+      '• 📧 *XERO Mail*\n' +
+      '• ☁️ *XERO Cloud*\n' +
+      '• 🖥️ *XERO VPS*\n' +
+      '• 👑 *XERO Premium*\n' +
+      '• 🔌 *XERO API Access*\n\n' +
+      '_Nayi XERO services launch hote hi yahan show hongi._',
     wallet_info: '💳 *Wallet*\n\n💰 *Balance:* `{balance} USDT`\n🔒 *Locked:* `{locked} USDT`',
     wallet_history_header: '📜 *Transactions*\n\n',
     wallet_history_empty: '📜 *Transactions*\n\nAbhi koi transaction nahi hai.',

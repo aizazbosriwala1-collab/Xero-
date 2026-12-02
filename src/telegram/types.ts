@@ -134,7 +134,13 @@ export type FsmStep =
   | 'ADMIN_MAP_SUP_PROD_ID'
   | 'ADMIN_PRICE_GLOBAL_VAL'
   | 'ADMIN_PRICE_SUP_VAL'
-  | 'ADMIN_PRICE_PROD_VAL';
+  | 'ADMIN_PRICE_PROD_VAL'
+  | 'ADMIN_SUP_INTEL_QUERY'
+  | 'ADMIN_CH_ANN_ADD'
+  | 'ADMIN_CAT_CREATE'
+  | 'ADMIN_PROD_CREATE'
+  | 'ADMIN_PLAN_CREATE'
+  | 'ADMIN_PRICE_CMD_SEARCH';
 
 export interface UserFsmState {
   step: FsmStep;
