@@ -7,7 +7,12 @@ import { createLogger } from './logger.js';
 
 const logger = createLogger('ChannelAnnouncer');
 
-export type AnnouncementEventType = 'NEW_PRODUCT' | 'NEW_PLAN' | 'NEW_CATEGORY' | 'XERO_SERVICE';
+export type AnnouncementEventType =
+  | 'NEW_PRODUCT'
+  | 'NEW_PLAN'
+  | 'PRICE_CHANGED'
+  | 'NEW_CATEGORY'
+  | 'XERO_SERVICE';
 
 export interface AnnouncementChannelEntry {
   id: string;
@@ -21,6 +26,7 @@ export interface ChannelAnnouncementConfig {
   enabled: boolean;
   channels: AnnouncementChannelEntry[];
   includeDeepLink: boolean;
+  announcePriceChanges: boolean;
   lastAnnouncedAt: string | null;
 }
 
@@ -29,6 +35,7 @@ export interface ChannelAnnouncementEvent {
   title: string;
   categoryName?: string;
   familyName?: string;
+  oldPriceUsdt?: string;
   priceUsdt?: string;
   productId?: string;
   instantDelivery?: boolean;
@@ -65,6 +72,7 @@ export class ChannelAnnouncerService {
       enabled: Boolean(raw.enabled),
       channels: Array.isArray(raw.channels) ? raw.channels : [],
       includeDeepLink: raw.includeDeepLink !== false,
+      announcePriceChanges: raw.announcePriceChanges !== false,
       lastAnnouncedAt: raw.lastAnnouncedAt || null,
     };
     await redis.set(this.cacheKey, JSON.stringify(cfg), 60).catch(() => {});
@@ -105,6 +113,15 @@ export class ChannelAnnouncerService {
   public async setIncludeDeepLink(includeDeepLink: boolean, adminId: string): Promise<ChannelAnnouncementConfig> {
     const curr = await this.getConfig();
     return await this.saveConfig({ ...curr, includeDeepLink: Boolean(includeDeepLink) }, adminId, 'UPDATE_CHANNEL_ANNOUNCEMENTS');
+  }
+
+  public async setAnnouncePriceChanges(announcePriceChanges: boolean, adminId: string): Promise<ChannelAnnouncementConfig> {
+    const curr = await this.getConfig();
+    return await this.saveConfig(
+      { ...curr, announcePriceChanges: Boolean(announcePriceChanges) },
+      adminId,
+      'UPDATE_CHANNEL_ANNOUNCEMENTS'
+    );
   }
 
   public async addChannel(
@@ -191,6 +208,7 @@ export class ChannelAnnouncerService {
     const headlineMap: Record<AnnouncementEventType, string> = {
       NEW_PRODUCT: '🚀 *NEW PRODUCT*',
       NEW_PLAN: '🚀 *NEW PLAN ADDED*',
+      PRICE_CHANGED: '💰 *PRICE UPDATE*',
       NEW_CATEGORY: '🗂️ *NEW CATEGORY LAUNCHED*',
       XERO_SERVICE: '👑 *XERO EXCLUSIVE SERVICE*',
     };
@@ -209,8 +227,12 @@ export class ChannelAnnouncerService {
     if (event.categoryName) {
       lines.push(`🗂️ *Category:* ${this.cleanMarkdown(event.categoryName)}`);
     }
+    if (event.type === 'PRICE_CHANGED' && event.oldPriceUsdt && String(event.oldPriceUsdt).trim() !== '') {
+      lines.push(`💸 *Previous Price:* \`$${String(event.oldPriceUsdt).trim()} USDT\``);
+    }
     if (event.priceUsdt !== undefined && event.priceUsdt !== null && String(event.priceUsdt).trim() !== '') {
-      lines.push(`💰 *Price:* \`$${String(event.priceUsdt).trim()} USDT\``);
+      const priceLabel = event.type === 'PRICE_CHANGED' ? 'New Price' : 'Price';
+      lines.push(`💰 *${priceLabel}:* \`$${String(event.priceUsdt).trim()} USDT\``);
     }
     if (event.instantDelivery !== false) {
       lines.push(`⚡ *Instant Delivery*`);
@@ -267,6 +289,17 @@ export class ChannelAnnouncerService {
       return {
         skipped: true,
         reason: 'Auto channel announcements are disabled.',
+        sentCount: 0,
+        failedCount: 0,
+        results: [],
+        messagePreview: text,
+      };
+    }
+
+    if (event.type === 'PRICE_CHANGED' && !cfg.announcePriceChanges && !options?.forceEvenIfDisabled) {
+      return {
+        skipped: true,
+        reason: 'Price change channel announcements are disabled.',
         sentCount: 0,
         failedCount: 0,
         results: [],

@@ -11456,6 +11456,287 @@ export async function runComprehensiveTests() {
     }
   });
 
+  // ===========================================================================
+  // ADAM22 FINAL PLATFORM ECOSYSTEM PHASE (API V1 + PARTNER API + DASHBOARD + DOCS + CHANNEL INTEL)
+  // ===========================================================================
+  currentCategory = 'Adam22 Final Platform Phase';
+  console.log(`\n--- ${currentCategory} ---`);
+
+  await it('Phase 1, 2 & 8: MASTER XERO API V1 complete endpoint validation, Partner API mx_live_xxx lifecycle, Rate Limiting & Analytics', 'mock_integration', async () => {
+    const { partnerApiService } = await import('../src/services/partnerApi.js');
+    const app = express();
+    app.use(express.json());
+    app.use(apiRouter);
+
+    const server = http.createServer(app);
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()));
+    const addr = server.address() as { port: number };
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    let prodId = 'sp_adam22_muse_5b';
+    let createdPartnerId = '';
+    const prevLive = config.safety.liveOrderingEnabled;
+    (config.safety as any).liveOrderingEnabled = true;
+    supplierService.setTestApiKey('mock_adam22_reseller_key');
+    supplierService.setFetchOverride(async () => {
+      return new Response(
+        JSON.stringify({ status: 'completed', order_ref: 'ORD_ADAM22_1', items: ['MUSE-5B-TOKEN-KEY-001'] }),
+        { status: 200 }
+      );
+    });
+
+    try {
+      prodId = await insertTestProduct({
+        id: 'adam22_muse_5b',
+        name: 'Muse AI 5B',
+        description: 'Muse AI 5 Billion Tokens Plan',
+        cost: '1.5000',
+        stock: 20,
+      });
+      await pricingService.setFixedRetailPrice(prodId, '3.50', 'ADMIN_TEST');
+      await pricingService.invalidateCatalogCaches(prodId);
+
+      // 1. Create Verified Partner API key (mx_live_xxxxx)
+      const created = await partnerApiService.createPartner({
+        name: 'Adam22 Web Partner',
+        userId: '988776655',
+        rateLimitPerMin: 5,
+        adminId: String(config.telegram.adminIds[0]),
+      });
+      createdPartnerId = created.partner.id;
+      assert.ok(created.rawApiKey.startsWith('mx_live_'), `Expected mx_live_ prefix, got ${created.rawApiKey}`);
+      assert.strictEqual(created.partner.isActive, true);
+      assert.strictEqual(created.partner.rateLimitPerMin, 5);
+
+      // Fund partner bound wallet so they can place an order via POST /api/v1/order
+      await ensureAuditUser(created.partner.userId, '25.0000');
+
+      // 2. Validate GET /api/v1/categories, GET /api/v1/products, GET /api/v1/search, GET /api/v1/product/:id, GET /api/v1/quote
+      const catRes = await fetch(`${baseUrl}/api/v1/categories`);
+      assert.strictEqual(catRes.status, 200);
+      const catJson: any = await catRes.json();
+      assert.strictEqual(catJson.ok, true);
+      assert.ok(Array.isArray(catJson.categories) && catJson.categories.length >= 9);
+
+      const prodsRes = await fetch(`${baseUrl}/api/v1/products`);
+      assert.strictEqual(prodsRes.status, 200);
+      const prodsJson: any = await prodsRes.json();
+      assert.strictEqual(prodsJson.ok, true);
+      assert.ok(Array.isArray(prodsJson.families));
+
+      const searchRes = await fetch(`${baseUrl}/api/v1/search?q=Muse`);
+      assert.strictEqual(searchRes.status, 200);
+      const searchJson: any = await searchRes.json();
+      assert.strictEqual(searchJson.ok, true);
+      assert.ok(searchJson.families.some((f: any) => f.familyName === 'Muse AI'));
+
+      const singleProdRes = await fetch(`${baseUrl}/api/v1/product/${prodId}`);
+      assert.strictEqual(singleProdRes.status, 200);
+      const singleProdJson: any = await singleProdRes.json();
+      assert.strictEqual(singleProdJson.ok, true);
+      assert.strictEqual(singleProdJson.product.id, prodId);
+      assert.strictEqual(singleProdJson.product.sellingPrice, '3.50');
+      assert.strictEqual(singleProdJson.product.supplier, undefined, 'Must never leak supplier name');
+      assert.strictEqual(singleProdJson.product.supplierCost, undefined, 'Must never leak supplierCost');
+      assert.ok(singleProdJson.family && singleProdJson.family.familyName === 'Muse AI');
+
+      const quoteRes = await fetch(`${baseUrl}/api/v1/quote?productId=${prodId}&quantity=2`);
+      assert.strictEqual(quoteRes.status, 200);
+      const quoteJson: any = await quoteRes.json();
+      assert.strictEqual(quoteJson.ok, true);
+      assert.strictEqual(quoteJson.quote.unitPrice, '3.50');
+      assert.strictEqual(quoteJson.quote.totalPrice, '7.00');
+      assert.strictEqual(quoteJson.quote.inStock, true);
+
+      // 3. Validate Authenticated Partner requests: GET /api/v1/wallet, POST /api/v1/order, GET /api/v1/order/:id, GET /api/v1/orders, GET /api/v1/stats
+      const walletRes = await fetch(`${baseUrl}/api/v1/wallet`, {
+        headers: { 'X-API-Key': created.rawApiKey },
+      });
+      assert.strictEqual(walletRes.status, 200);
+      assert.strictEqual(walletRes.headers.get('x-ratelimit-limit'), '5');
+      const walletJson: any = await walletRes.json();
+      assert.strictEqual(walletJson.ok, true);
+      assert.strictEqual(walletJson.wallet.available, '25.00');
+
+      const orderRes = await fetch(`${baseUrl}/api/v1/order`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-API-Key': created.rawApiKey,
+        },
+        body: JSON.stringify({
+          productId: prodId,
+          quantity: 1,
+          idempotencyKey: `idem_adam22_${Date.now()}`,
+        }),
+      });
+      assert.strictEqual(orderRes.status, 200);
+      const orderJson: any = await orderRes.json();
+      assert.strictEqual(orderJson.ok, true);
+      assert.ok(orderJson.order.orderId);
+
+      const ordDetailRes = await fetch(`${baseUrl}/api/v1/order/${orderJson.order.orderId}`, {
+        headers: { 'X-API-Key': created.rawApiKey },
+      });
+      assert.strictEqual(ordDetailRes.status, 200);
+      const ordDetailJson: any = await ordDetailRes.json();
+      assert.strictEqual(ordDetailJson.ok, true);
+      assert.strictEqual(ordDetailJson.order.id, orderJson.order.orderId);
+
+      const ordersRes = await fetch(`${baseUrl}/api/v1/orders`, {
+        headers: { 'X-API-Key': created.rawApiKey },
+      });
+      assert.strictEqual(ordersRes.status, 200);
+      const ordersJson: any = await ordersRes.json();
+      assert.strictEqual(ordersJson.ok, true);
+      assert.ok(ordersJson.orders.some((o: any) => o.id === orderJson.order.orderId));
+
+      const statsRes = await fetch(`${baseUrl}/api/v1/stats`, {
+        headers: { 'X-API-Key': created.rawApiKey },
+      });
+      assert.strictEqual(statsRes.status, 200);
+      const statsJson: any = await statsRes.json();
+      assert.strictEqual(statsJson.ok, true);
+      assert.strictEqual(statsJson.partner.partnerId, createdPartnerId);
+      assert.strictEqual(statsJson.partner.ordersToday, 1);
+      assert.strictEqual(statsJson.partner.revenueTodayUsdt, '3.50');
+      assert.strictEqual(statsJson.partner.requestsToday, 5);
+
+      // 4. Rate Limit Enforcement: 6th request in same minute with rateLimitPerMin=5 must return HTTP 429
+      const rlExceededRes = await fetch(`${baseUrl}/api/v1/wallet`, {
+        headers: { 'X-API-Key': created.rawApiKey },
+      });
+      assert.strictEqual(rlExceededRes.status, 429);
+
+      // Increase rate limit to 100 req/min and verify immediate recovery
+      await partnerApiService.setPartnerRateLimit(createdPartnerId, 100, 'ADMIN_TEST');
+
+      // 5. Key Rotation: old key must be rejected (401), new key must succeed (200)
+      const rotated = await partnerApiService.rotatePartnerKey(createdPartnerId, 'ADMIN_TEST');
+      assert.ok(rotated.rawApiKey.startsWith('mx_live_'));
+      assert.notStrictEqual(rotated.rawApiKey, created.rawApiKey);
+
+      const oldKeyRes = await fetch(`${baseUrl}/api/v1/wallet`, {
+        headers: { 'X-API-Key': created.rawApiKey },
+      });
+      assert.strictEqual(oldKeyRes.status, 401);
+
+      const newKeyRes = await fetch(`${baseUrl}/api/v1/wallet`, {
+        headers: { 'X-API-Key': rotated.rawApiKey },
+      });
+      assert.strictEqual(newKeyRes.status, 200);
+
+      // 6. Key Revocation: revoked key must return 401
+      await partnerApiService.setPartnerStatus(createdPartnerId, false, 'ADMIN_TEST');
+      const revokedRes = await fetch(`${baseUrl}/api/v1/wallet`, {
+        headers: { 'X-API-Key': rotated.rawApiKey },
+      });
+      assert.strictEqual(revokedRes.status, 401);
+    } finally {
+      (config.safety as any).liveOrderingEnabled = prevLive;
+      supplierService.resetTestState();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      if (createdPartnerId) {
+        await db.query('DELETE FROM api_clients WHERE id = $1', [createdPartnerId]).catch(() => {});
+      }
+      await db.query('DELETE FROM product_overrides WHERE product_id = $1', [prodId]).catch(() => {});
+      await db.query('DELETE FROM supplier_products WHERE id = $1', [prodId]).catch(() => {});
+    }
+  });
+
+  await it('Phase 3, 4 & 7: Admin Partner API Dashboard UI, Auto Channel Price Change Intelligence & Production Documentation', 'mock_integration', async () => {
+    const fs = await import('fs');
+    const path = await import('path');
+    const { partnerApiService } = await import('../src/services/partnerApi.js');
+    const { channelAnnouncerService } = await import('../src/services/channelAnnouncer.js');
+
+    // 1. Verify all 5 production documentation files exist and are populated
+    const requiredDocs = [
+      'docs/MASTER_XERO_API_V1.md',
+      'docs/MASTER_XERO_API_PARTNER_GUIDE.md',
+      'docs/MASTER_XERO_ARCHITECTURE.md',
+      'docs/MASTER_XERO_WEBSITE_INTEGRATION.md',
+      'docs/CHANGELOG.md',
+    ];
+    for (const relDoc of requiredDocs) {
+      const fullPath = path.resolve(process.cwd(), relDoc);
+      assert.strictEqual(fs.existsSync(fullPath), true, `Missing production documentation file: ${relDoc}`);
+      const content = fs.readFileSync(fullPath, 'utf8');
+      assert.ok(content.length > 500, `Documentation file ${relDoc} should be comprehensive`);
+    }
+
+    // 2. Verify Auto Channel Intelligence formats PRICE_CHANGED announcements
+    const formattedPriceAlert = channelAnnouncerService.formatAnnouncementMessage(
+      {
+        type: 'PRICE_CHANGED',
+        title: 'Muse AI 10B',
+        familyName: 'Muse AI',
+        categoryName: '🧠 AI & Bots',
+        oldPriceUsdt: '14.00',
+        priceUsdt: '11.50',
+        productId: 'sp_muse_10b',
+      },
+      'MasterXeroBot',
+      true
+    );
+    assert.ok(formattedPriceAlert.text.includes('PRICE UPDATE'));
+    assert.ok(formattedPriceAlert.text.includes('Previous Price:'));
+    assert.ok(formattedPriceAlert.text.includes('$14.00 USDT'));
+    assert.ok(formattedPriceAlert.text.includes('New Price:'));
+    assert.ok(formattedPriceAlert.text.includes('$11.50 USDT'));
+
+    // 3. Verify Admin Partner API Dashboard Telegram UI (adm:api & adm:api_v:<id>)
+    const adminId = String(config.telegram.adminIds[0]);
+    const created = await partnerApiService.createPartner({
+      name: 'DashboardVerifyPartner',
+      rateLimitPerMin: 240,
+      adminId,
+    });
+
+    const sent: any[] = [];
+    telegramClient.setTransportOverride(async (method, body) => {
+      sent.push({ method, body });
+      return { ok: true, result: { message_id: 9960 } };
+    });
+
+    try {
+      await telegramBotRouter.handleUpdate({
+        update_id: 996001,
+        callback_query: {
+          id: 'cb_adm_api_dash',
+          from: { id: Number(adminId), is_bot: false, first_name: 'Admin' },
+          data: 'adm:api',
+          message: { message_id: 9960, chat: { id: Number(adminId), type: 'private' }, date: Math.floor(Date.now() / 1000) },
+        },
+      });
+
+      const dashText = sent.map(m => String(m.body?.text || '')).join('\n');
+      assert.ok(dashText.includes('MASTER XERO PARTNER API DASHBOARD'));
+      assert.ok(dashText.includes('DashboardVerifyPartner'));
+      assert.ok(dashText.includes('Requests Today:'));
+      assert.ok(dashText.includes('Orders Today:'));
+      assert.ok(dashText.includes('Revenue:'));
+      assert.ok(dashText.includes('240 req/min'));
+
+      sent.length = 0;
+      await telegramBotRouter.handleUpdate({
+        update_id: 996002,
+        callback_query: {
+          id: 'cb_adm_api_det',
+          from: { id: Number(adminId), is_bot: false, first_name: 'Admin' },
+          data: `adm:api_v:${created.partner.id}`,
+          message: { message_id: 9960, chat: { id: Number(adminId), type: 'private' }, date: Math.floor(Date.now() / 1000) },
+        },
+      });
+      const detText = sent.map(m => String(m.body?.text || '')).join('\n');
+      assert.ok(detText.includes('PARTNER API DETAILS'));
+      assert.ok(detText.includes('Usage Statistics:'));
+    } finally {
+      telegramClient.setTransportOverride(null);
+      await db.query('DELETE FROM api_clients WHERE id = $1', [created.partner.id]).catch(() => {});
+    }
+  });
+
   // SUMMARY & STATS DYNAMIC COMPUTATION
   const total = testResults.length;
   const passed = testResults.filter(r => r.status === 'PASS').length;

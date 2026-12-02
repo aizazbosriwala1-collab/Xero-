@@ -7,19 +7,22 @@ import { pricingService } from '../services/pricing.js';
 import { catalogFamilyService } from '../services/catalogFamily.js';
 import { orderService } from '../services/order.js';
 import { walletService } from '../services/wallet.js';
+import { partnerApiService } from '../services/partnerApi.js';
 import { createLogger } from '../services/logger.js';
 
 const logger = createLogger('MasterXeroApiV1');
 export const apiV1Router = Router();
 
-interface V1AuthContext {
+export interface V1AuthContext {
   authMode: 'MASTER' | 'CLIENT';
   clientId?: string;
+  partnerName?: string;
   boundUserId?: string;
+  rateLimitPerMin?: number;
   scopes: string[];
 }
 
-interface AuthedV1Request extends Request {
+export interface AuthedV1Request extends Request {
   v1Auth?: V1AuthContext;
 }
 
@@ -40,7 +43,117 @@ function extractV1ApiKey(req: Request): string {
   return '';
 }
 
+async function resolveAndValidateApiKey(
+  providedKey: string,
+  req: AuthedV1Request,
+  res: Response
+): Promise<{ status: 'OK' | 'INVALID' | 'RATE_LIMITED' }> {
+  const masterKey = config.masterXeroApiKey || process.env.MASTER_XERO_API_KEY || '';
+  if (masterKey && timingSafeSha256Equal(providedKey, masterKey)) {
+    req.v1Auth = {
+      authMode: 'MASTER',
+      scopes: ['read', 'order', 'wallet', 'stats'],
+    };
+    return { status: 'OK' };
+  }
+
+  try {
+    const providedHash = crypto.createHash('sha256').update(providedKey, 'utf8').digest('hex');
+    const row = await db.queryRow<{
+      id: string;
+      name: string;
+      user_id: string;
+      key_hash: string;
+      scopes: string;
+      is_active: boolean;
+      rate_limit_per_min: number;
+    }>(
+      `SELECT id, name, user_id, key_hash, scopes, is_active, COALESCE(rate_limit_per_min, 120) as rate_limit_per_min
+       FROM api_clients
+       WHERE key_hash = $1 AND is_active = TRUE`,
+      [providedHash]
+    );
+
+    if (row && timingSafeSha256Equal(providedHash, row.key_hash)) {
+      const rateLimitPerMin = Math.max(1, Number(row.rate_limit_per_min || 120));
+      const rl = await partnerApiService.checkAndRecordRequest(row.id, rateLimitPerMin);
+      res.setHeader('X-RateLimit-Limit', String(rl.limit));
+      res.setHeader('X-RateLimit-Remaining', String(rl.remaining));
+      res.setHeader('X-RateLimit-Reset', String(rl.resetEpochSeconds));
+
+      if (!rl.allowed) {
+        res.status(429).json({
+          ok: false,
+          error: `Rate limit exceeded (${rl.limit} requests/min). Retry after reset window.`,
+          rateLimit: {
+            limit: rl.limit,
+            remaining: 0,
+            resetEpochSeconds: rl.resetEpochSeconds,
+          },
+        });
+        return { status: 'RATE_LIMITED' };
+      }
+
+      req.v1Auth = {
+        authMode: 'CLIENT',
+        clientId: row.id,
+        partnerName: row.name,
+        boundUserId: row.user_id,
+        rateLimitPerMin,
+        scopes: String(row.scopes || 'read,order,wallet,stats')
+          .split(',')
+          .map(s => s.trim())
+          .filter(Boolean),
+      };
+      return { status: 'OK' };
+    }
+  } catch (err: any) {
+    logger.warn('API V1 client key lookup error', { error: err?.message });
+  }
+
+  return { status: 'INVALID' };
+}
+
+/**
+ * Website-ready CORS headers & optional Partner API key tracking on public read routes.
+ * If a caller supplies an X-API-Key / Bearer token on a public endpoint, it is validated,
+ * rate-limited, and counted in the Partner API Dashboard.
+ */
+apiV1Router.use(async (req: AuthedV1Request, res: Response, next: NextFunction) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-API-Key, Authorization, X-User-Id');
+  res.setHeader('X-Master-Xero-Api-Version', '1.0.0');
+
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+
+  const providedKey = extractV1ApiKey(req);
+  if (providedKey) {
+    const authRes = await resolveAndValidateApiKey(providedKey, req, res);
+    if (authRes.status === 'RATE_LIMITED') {
+      return;
+    }
+    if (authRes.status === 'INVALID') {
+      res.status(401).json({
+        ok: false,
+        error: 'Unauthorized: invalid or revoked MASTER XERO API key.',
+      });
+      return;
+    }
+  }
+
+  next();
+});
+
 export async function requireV1ApiAuth(req: AuthedV1Request, res: Response, next: NextFunction): Promise<void> {
+  if (req.v1Auth) {
+    next();
+    return;
+  }
+
   const providedKey = extractV1ApiKey(req);
   const masterKey = config.masterXeroApiKey || process.env.MASTER_XERO_API_KEY || '';
   const isProd = (process.env.NODE_ENV || config.nodeEnv) === 'production';
@@ -60,46 +173,13 @@ export async function requireV1ApiAuth(req: AuthedV1Request, res: Response, next
     return;
   }
 
-  if (masterKey && timingSafeSha256Equal(providedKey, masterKey)) {
-    req.v1Auth = {
-      authMode: 'MASTER',
-      scopes: ['read', 'order', 'wallet', 'stats'],
-    };
-    next();
+  const authRes = await resolveAndValidateApiKey(providedKey, req, res);
+  if (authRes.status === 'RATE_LIMITED') {
     return;
   }
-
-  try {
-    const providedHash = crypto.createHash('sha256').update(providedKey, 'utf8').digest('hex');
-    const row = await db.queryRow<{
-      id: string;
-      user_id: string;
-      key_hash: string;
-      scopes: string;
-      is_active: boolean;
-    }>(
-      'SELECT id, user_id, key_hash, scopes, is_active FROM api_clients WHERE key_hash = $1 AND is_active = TRUE',
-      [providedHash]
-    );
-
-    if (row && timingSafeSha256Equal(providedHash, row.key_hash)) {
-      req.v1Auth = {
-        authMode: 'CLIENT',
-        clientId: row.id,
-        boundUserId: row.user_id,
-        scopes: String(row.scopes || 'read,order')
-          .split(',')
-          .map(s => s.trim())
-          .filter(Boolean),
-      };
-      void db
-        .query('UPDATE api_clients SET last_used_at = CURRENT_TIMESTAMP WHERE id = $1', [row.id])
-        .catch(() => {});
-      next();
-      return;
-    }
-  } catch (err: any) {
-    logger.warn('API V1 client key lookup error', { error: err?.message });
+  if (authRes.status === 'OK') {
+    next();
+    return;
   }
 
   res.status(401).json({
@@ -140,6 +220,7 @@ apiV1Router.get('/', (_req: Request, res: Response) => {
       public: [
         'GET /api/v1/categories',
         'GET /api/v1/products',
+        'GET /api/v1/product/:id',
         'GET /api/v1/search',
         'GET /api/v1/quote',
       ],
@@ -155,7 +236,7 @@ apiV1Router.get('/', (_req: Request, res: Response) => {
 });
 
 // =============================================================================
-// PUBLIC CATALOG, CATEGORIES, SEARCH & QUOTE (ZERO SUPPLIER METADATA)
+// PUBLIC CATALOG, CATEGORIES, PRODUCT DETAIL, SEARCH & QUOTE (ZERO SUPPLIER LEAKAGE)
 // =============================================================================
 
 apiV1Router.get('/categories', async (_req: Request, res: Response) => {
@@ -224,6 +305,82 @@ apiV1Router.get('/products', async (req: Request, res: Response) => {
     res.status(500).json({ ok: false, error: err.message });
   }
 });
+
+async function handleGetSingleProduct(req: Request, res: Response): Promise<void> {
+  try {
+    const productId = String(req.params.id || req.query.id || req.query.productId || '').trim();
+    if (!productId) {
+      res.status(400).json({ ok: false, error: 'Product id is required.' });
+      return;
+    }
+
+    const idx = await catalogFamilyService.getFamilyIndex();
+    for (const fam of idx.families) {
+      const plan = fam.plans.find(p => p.id === productId);
+      if (plan) {
+        res.json({
+          ok: true,
+          product: {
+            ...plan,
+            currency: 'USDT',
+            familyKey: fam.familyKey,
+            familyName: fam.familyName,
+          },
+          family: {
+            familyKey: fam.familyKey,
+            familyName: fam.familyName,
+            iconEmoji: fam.iconEmoji,
+            categoryId: fam.categoryId,
+            categorySlug: fam.categorySlug,
+            categoryName: fam.categoryName,
+            planCount: fam.planCount,
+            minPrice: fam.minPrice,
+            maxPrice: fam.maxPrice,
+            plans: fam.plans,
+          },
+        });
+        return;
+      }
+    }
+
+    // Fallback check if product exists as a familyKey
+    const byFamily = await catalogFamilyService.getFamilyByKey(productId);
+    if (byFamily && byFamily.plans.length > 0) {
+      const primaryPlan = byFamily.plans[0];
+      res.json({
+        ok: true,
+        product: {
+          ...primaryPlan,
+          currency: 'USDT',
+          familyKey: byFamily.familyKey,
+          familyName: byFamily.familyName,
+        },
+        family: stripFamilySearchMetadata(byFamily),
+      });
+      return;
+    }
+
+    const plan = await catalogFamilyService.getPublicPlanById(productId);
+    if (!plan) {
+      res.status(404).json({ ok: false, error: 'Product not found or currently unavailable.' });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      product: {
+        ...plan,
+        currency: 'USDT',
+      },
+    });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+}
+
+apiV1Router.get('/product', handleGetSingleProduct);
+apiV1Router.get('/product/:id', handleGetSingleProduct);
+apiV1Router.get('/products/:id', handleGetSingleProduct);
 
 apiV1Router.get('/search', async (req: Request, res: Response) => {
   try {
@@ -342,6 +499,14 @@ apiV1Router.post('/order', requireV1ApiAuth, async (req: AuthedV1Request, res: R
       expectedUnitPrice:
         typeof expectedUnitPrice === 'string' && expectedUnitPrice.trim() ? expectedUnitPrice.trim() : undefined,
     });
+
+    if (result.success && req.v1Auth?.clientId && result.orderId) {
+      const ordRow = await db
+        .queryRow<{ total_price: string }>('SELECT total_price FROM local_orders WHERE id = $1', [result.orderId])
+        .catch(() => null);
+      const revUsdt = ordRow?.total_price || '0';
+      await partnerApiService.recordPartnerOrder(req.v1Auth.clientId, revUsdt);
+    }
 
     res.status(result.success ? 200 : 400).json({
       ok: result.success,
@@ -516,6 +681,26 @@ apiV1Router.get('/stats', requireV1ApiAuth, async (req: AuthedV1Request, res: Re
       };
     }
 
+    let partnerUsage: Record<string, any> | undefined;
+    if (req.v1Auth?.clientId) {
+      const partner = await partnerApiService.getPartnerById(req.v1Auth.clientId);
+      if (partner) {
+        partnerUsage = {
+          partnerId: partner.id,
+          partnerName: partner.name,
+          keyPrefix: partner.keyPrefix,
+          isActive: partner.isActive,
+          rateLimitPerMin: partner.rateLimitPerMin,
+          requestsToday: partner.requestsToday,
+          totalRequests: partner.totalRequests,
+          ordersToday: partner.ordersToday,
+          totalOrders: partner.totalOrders,
+          revenueTodayUsdt: partner.revenueTodayUsdt,
+          totalRevenueUsdt: partner.totalRevenueUsdt,
+        };
+      }
+    }
+
     res.json({
       ok: true,
       store: {
@@ -524,6 +709,7 @@ apiV1Router.get('/stats', requireV1ApiAuth, async (req: AuthedV1Request, res: Re
         plansCount: famCounts.totalPlans,
       },
       ...(userSummary ? { account: userSummary } : {}),
+      ...(partnerUsage ? { partner: partnerUsage } : {}),
     });
   } catch (err: any) {
     res.status(500).json({ ok: false, error: err.message });

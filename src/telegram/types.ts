@@ -140,7 +140,9 @@ export type FsmStep =
   | 'ADMIN_CAT_CREATE'
   | 'ADMIN_PROD_CREATE'
   | 'ADMIN_PLAN_CREATE'
-  | 'ADMIN_PRICE_CMD_SEARCH';
+  | 'ADMIN_PRICE_CMD_SEARCH'
+  | 'ADMIN_API_PARTNER_CREATE'
+  | 'ADMIN_API_PARTNER_RL';
 
 export interface UserFsmState {
   step: FsmStep;

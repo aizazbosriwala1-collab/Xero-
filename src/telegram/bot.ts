@@ -158,6 +158,7 @@ export const REGISTERED_ADMIN_CALLBACKS = {
     'adm:ch_ann',
     'adm:ch_ann_tog',
     'adm:ch_ann_dl',
+    'adm:ch_ann_pc',
     'adm:ch_ann_add',
     'adm:ch_ann_imp',
     'adm:ch_ann_test',
@@ -166,8 +167,15 @@ export const REGISTERED_ADMIN_CALLBACKS = {
     'adm:xero_new',
     'adm:prc_srch',
     'adm:prc_lp_tog',
+    'adm:api',
+    'adm:api_new',
   ]),
   prefixes: [
+    'adm:api_v:',
+    'adm:api_rot:',
+    'adm:api_tog:',
+    'adm:api_rl:',
+    'adm:api_rls:',
     'adm:ord_det:',
     'adm:ord_lkp:',
     'adm:ord_rec:',
@@ -388,9 +396,13 @@ export class TelegramBotRouter {
       'adm:promo_post:',
       'adm:ch_ann_tog',
       'adm:ch_ann_dl',
+      'adm:ch_ann_pc',
       'adm:ch_ann_rem:',
       'adm:ch_ann_imp',
       'adm:ch_ann_test',
+      'adm:api_rot:',
+      'adm:api_tog:',
+      'adm:api_rls:',
     ];
     return mutatingPrefixes.some(p => (p.endsWith(':') ? data.startsWith(p) : data === p || data.startsWith(p)));
   }

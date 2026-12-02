@@ -1204,6 +1204,25 @@ export class PricingService {
       ).catch(() => {});
     }
 
+    const oldSellStr = prevResolved.customerUnitPrice.toFixed(2);
+    const newSellStr = nextResolved.customerUnitPrice.toFixed(2);
+    if (costChanged && !lossRisk && oldSellStr !== newSellStr) {
+      void import('./channelAnnouncer.js')
+        .then(m =>
+          m.channelAnnouncerService.announce(
+            {
+              type: 'PRICE_CHANGED',
+              title: productName,
+              oldPriceUsdt: oldSellStr,
+              priceUsdt: newSellStr,
+              productId: params.productId,
+            },
+            'SYSTEM_SYNC'
+          )
+        )
+        .catch(() => {});
+    }
+
     return {
       productId: params.productId,
       productName,

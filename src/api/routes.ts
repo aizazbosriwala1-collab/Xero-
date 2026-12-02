@@ -12,6 +12,7 @@ import { manualPaymentService } from '../services/manualPayment.js';
 import { binanceService } from '../services/binance.js';
 import { walletService } from '../services/wallet.js';
 import { giveawayService } from '../services/giveaway.js';
+import { partnerApiService } from '../services/partnerApi.js';
 import { apiV1Router } from './v1.js';
 import { createLogger } from '../services/logger.js';
 
@@ -387,6 +388,67 @@ apiRouter.get('/api/giveaways', async (req: Request, res: Response) => {
     res.json(giveaways);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// Admin: Partner API Dashboard & Key Lifecycle
+apiRouter.get('/api/admin/partners', requireAdminApiAuth, async (_req: Request, res: Response) => {
+  try {
+    const dashboard = await partnerApiService.getDashboardSummary();
+    res.json({ ok: true, dashboard });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+apiRouter.post('/api/admin/partners', requireAdminApiAuth, async (req: Request, res: Response) => {
+  try {
+    const { name, userId, rateLimitPerMin, scopes, adminId } = req.body || {};
+    const created = await partnerApiService.createPartner({
+      name: String(name || ''),
+      userId: typeof userId === 'string' ? userId : undefined,
+      rateLimitPerMin: rateLimitPerMin !== undefined ? Number(rateLimitPerMin) : undefined,
+      scopes: Array.isArray(scopes) ? scopes : undefined,
+      adminId: typeof adminId === 'string' && adminId.trim() ? adminId.trim() : 'ADMIN_API',
+    });
+    res.json({ ok: true, ...created });
+  } catch (err: any) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+apiRouter.post('/api/admin/partners/:id/rotate', requireAdminApiAuth, async (req: Request, res: Response) => {
+  try {
+    const partnerId = String(req.params.id || '').trim();
+    const adminId = typeof req.body?.adminId === 'string' && req.body.adminId.trim() ? req.body.adminId.trim() : 'ADMIN_API';
+    const rotated = await partnerApiService.rotatePartnerKey(partnerId, adminId);
+    res.json({ ok: true, ...rotated });
+  } catch (err: any) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+apiRouter.post('/api/admin/partners/:id/status', requireAdminApiAuth, async (req: Request, res: Response) => {
+  try {
+    const partnerId = String(req.params.id || '').trim();
+    const isActive = Boolean(req.body?.isActive);
+    const adminId = typeof req.body?.adminId === 'string' && req.body.adminId.trim() ? req.body.adminId.trim() : 'ADMIN_API';
+    const partner = await partnerApiService.setPartnerStatus(partnerId, isActive, adminId);
+    res.json({ ok: true, partner });
+  } catch (err: any) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+apiRouter.post('/api/admin/partners/:id/rate-limit', requireAdminApiAuth, async (req: Request, res: Response) => {
+  try {
+    const partnerId = String(req.params.id || '').trim();
+    const rateLimitPerMin = Number(req.body?.rateLimitPerMin);
+    const adminId = typeof req.body?.adminId === 'string' && req.body.adminId.trim() ? req.body.adminId.trim() : 'ADMIN_API';
+    const partner = await partnerApiService.setPartnerRateLimit(partnerId, rateLimitPerMin, adminId);
+    res.json({ ok: true, partner });
+  } catch (err: any) {
+    res.status(400).json({ ok: false, error: err.message });
   }
 });
 

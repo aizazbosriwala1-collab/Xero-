@@ -12,6 +12,7 @@ import { supplierEcosystemService } from '../../services/supplierEcosystem.js';
 import { pricingService } from '../../services/pricing.js';
 import { catalogFamilyService } from '../../services/catalogFamily.js';
 import { channelAnnouncerService } from '../../services/channelAnnouncer.js';
+import { partnerApiService } from '../../services/partnerApi.js';
 import { orderService } from '../../services/order.js';
 import { giveawayService, GiveawayRewardType } from '../../services/giveaway.js';
 import { announcementService, AnnouncementMediaType } from '../../services/announcement.js';
@@ -2140,11 +2141,12 @@ export class AdminHandler {
       return;
     }
 
-    // Admin Channel Announcements Hub (Phase 6)
+    // Admin Channel Announcements Hub (Phase 6 & Phase 7)
     if (
       data === 'adm:ch_ann' ||
       data === 'adm:ch_ann_tog' ||
       data === 'adm:ch_ann_dl' ||
+      data === 'adm:ch_ann_pc' ||
       data === 'adm:ch_ann_add' ||
       data === 'adm:ch_ann_imp' ||
       data === 'adm:ch_ann_test' ||
@@ -2172,6 +2174,18 @@ export class AdminHandler {
           chatId,
           messageId,
           next.includeDeepLink ? '✅ Deep-link buttons enabled on announcements.' : 'ℹ️ Deep-link buttons disabled.'
+        );
+        return;
+      }
+      if (data === 'adm:ch_ann_pc') {
+        const cfg = await channelAnnouncerService.getConfig();
+        const next = await channelAnnouncerService.setAnnouncePriceChanges(!cfg.announcePriceChanges, userId);
+        await this.renderAdminChannelAnnouncerHub(
+          chatId,
+          messageId,
+          next.announcePriceChanges
+            ? '✅ Price Change channel announcements enabled.'
+            : '⏸️ Price Change channel announcements disabled.'
         );
         return;
       }
@@ -2214,6 +2228,133 @@ export class AdminHandler {
         const id = data.slice('adm:ch_ann_rem:'.length);
         await channelAnnouncerService.removeChannel(id, userId);
         await this.renderAdminChannelAnnouncerHub(chatId, messageId, '🗑️ Channel removed from announcement targets.');
+        return;
+      }
+    }
+
+    // =========================================================================
+    // PARTNER API SYSTEM & API DASHBOARD (PHASE 2 & PHASE 3)
+    // =========================================================================
+    if (
+      data === 'adm:api' ||
+      data === 'adm:api_new' ||
+      data.startsWith('adm:api_v:') ||
+      data.startsWith('adm:api_rot:') ||
+      data.startsWith('adm:api_tog:') ||
+      data.startsWith('adm:api_rl:') ||
+      data.startsWith('adm:api_rls:')
+    ) {
+      if (data === 'adm:api') {
+        await redis.clearFsmState(userId);
+        await this.renderAdminPartnerApiDashboard(chatId, messageId);
+        return;
+      }
+      if (data === 'adm:api_new') {
+        await redis.setFsmState(userId, { step: 'ADMIN_API_PARTNER_CREATE' });
+        await telegramClient.editMessageText(
+          chatId,
+          messageId,
+          `🔑 *GENERATE PARTNER API KEY*\n\n` +
+            `Send the *Partner Name* (or \`Partner Name | BoundUserId | RateLimitPerMin\`):\n\n` +
+            `*Examples:*\n` +
+            `• \`XeroWebsite\`\n` +
+            `• \`AlphaReseller | web_partner_1 | 240\`\n\n` +
+            `_Generates a live \`mx_live_xxxxx\` key with configurable rate limits and usage tracking._`,
+          {
+            reply_markup: {
+              inline_keyboard: [
+                ButtonBuilder.buildActionRow([
+                  ButtonBuilder.buildButton({ text: 'Cancel', fallbackEmoji: '❌', style: 'danger', callbackData: 'adm:api', forceVisible: true }),
+                ]),
+              ],
+            },
+          }
+        );
+        return;
+      }
+      if (data.startsWith('adm:api_v:')) {
+        const partnerId = data.slice('adm:api_v:'.length).trim();
+        await redis.clearFsmState(userId);
+        await this.renderAdminPartnerApiDetail(chatId, messageId, partnerId);
+        return;
+      }
+      if (data.startsWith('adm:api_rot:')) {
+        const partnerId = data.slice('adm:api_rot:'.length).trim();
+        try {
+          const rotated = await partnerApiService.rotatePartnerKey(partnerId, userId);
+          const notice =
+            `✅ *API KEY ROTATED*\n` +
+            `New Live Key (save now, shown once):\n` +
+            `\`${rotated.rawApiKey}\``;
+          await this.renderAdminPartnerApiDetail(chatId, messageId, partnerId, notice);
+        } catch (err: any) {
+          await this.renderAdminPartnerApiDashboard(chatId, messageId, `❌ ${err.message}`);
+        }
+        return;
+      }
+      if (data.startsWith('adm:api_tog:')) {
+        const partnerId = data.slice('adm:api_tog:'.length).trim();
+        try {
+          const curr = await partnerApiService.getPartnerById(partnerId);
+          if (!curr) {
+            await this.renderAdminPartnerApiDashboard(chatId, messageId, '⚠️ Partner not found.');
+            return;
+          }
+          const updated = await partnerApiService.setPartnerStatus(partnerId, !curr.isActive, userId);
+          await this.renderAdminPartnerApiDetail(
+            chatId,
+            messageId,
+            partnerId,
+            updated.isActive ? '✅ Partner API Key Activated.' : '⛔ Partner API Key Revoked.'
+          );
+        } catch (err: any) {
+          await this.renderAdminPartnerApiDashboard(chatId, messageId, `❌ ${err.message}`);
+        }
+        return;
+      }
+      if (data.startsWith('adm:api_rl:')) {
+        const partnerId = data.slice('adm:api_rl:'.length).trim();
+        await redis.setFsmState(userId, { step: 'ADMIN_API_PARTNER_RL', data: { partnerId } });
+        await telegramClient.editMessageText(
+          chatId,
+          messageId,
+          `⚡ *SET PARTNER RATE LIMIT*\n\nSelect a preset requests/minute limit or type a custom integer (\`1\` – \`10000\` req/min):`,
+          {
+            reply_markup: {
+              inline_keyboard: [
+                ButtonBuilder.buildActionRow([
+                  ButtonBuilder.buildButton({ text: '60 / min', style: 'primary', callbackData: `adm:api_rls:${partnerId}:60`, forceVisible: true }),
+                  ButtonBuilder.buildButton({ text: '120 / min', style: 'primary', callbackData: `adm:api_rls:${partnerId}:120`, forceVisible: true }),
+                ]),
+                ButtonBuilder.buildActionRow([
+                  ButtonBuilder.buildButton({ text: '300 / min', style: 'primary', callbackData: `adm:api_rls:${partnerId}:300`, forceVisible: true }),
+                  ButtonBuilder.buildButton({ text: '600 / min', style: 'primary', callbackData: `adm:api_rls:${partnerId}:600`, forceVisible: true }),
+                ]),
+                ButtonBuilder.buildActionRow([
+                  ButtonBuilder.buildButton({ text: 'Cancel', fallbackEmoji: '❌', style: 'danger', callbackData: `adm:api_v:${partnerId}`, forceVisible: true }),
+                ]),
+              ],
+            },
+          }
+        );
+        return;
+      }
+      if (data.startsWith('adm:api_rls:')) {
+        const parts = data.slice('adm:api_rls:'.length).split(':');
+        const partnerId = (parts[0] || '').trim();
+        const limitVal = Number.parseInt(parts[1] || '120', 10);
+        await redis.clearFsmState(userId);
+        try {
+          const updated = await partnerApiService.setPartnerRateLimit(partnerId, limitVal, userId);
+          await this.renderAdminPartnerApiDetail(
+            chatId,
+            messageId,
+            partnerId,
+            `✅ Rate Limit updated to \`${updated.rateLimitPerMin} req/min\`.`
+          );
+        } catch (err: any) {
+          await this.renderAdminPartnerApiDetail(chatId, messageId, partnerId, `❌ ${err.message}`);
+        }
         return;
       }
     }
@@ -4448,6 +4589,58 @@ export class AdminHandler {
       }
       await redis.clearFsmState(userId);
       await this.renderAdminPricingSearchResults(chatId, undefined, kw, false, 1);
+      return;
+    }
+
+    if (fsm.step === 'ADMIN_API_PARTNER_CREATE') {
+      const raw = text.trim();
+      if (!raw) {
+        await telegramClient.sendMessage(chatId, '⚠️ Please enter a valid Partner Name:');
+        return;
+      }
+      const segments = raw.split('|').map(s => s.trim());
+      const name = segments[0] || '';
+      const boundUserId = segments[1] || undefined;
+      const rateLimitPerMin = segments[2] ? Number.parseInt(segments[2], 10) : 120;
+      try {
+        const created = await partnerApiService.createPartner({
+          name,
+          userId: boundUserId,
+          rateLimitPerMin: Number.isFinite(rateLimitPerMin) ? rateLimitPerMin : 120,
+          adminId: userId,
+        });
+        await redis.clearFsmState(userId);
+        const notice =
+          `✅ *PARTNER API KEY GENERATED*\n` +
+          `• Partner Name: *${this.escapeDiagMarkdown(created.partner.name)}*\n` +
+          `• API Key (copy now — shown once):\n` +
+          `\`${created.rawApiKey}\``;
+        await this.renderAdminPartnerApiDetail(chatId, undefined, created.partner.id, notice);
+      } catch (err: any) {
+        await telegramClient.sendMessage(chatId, `❌ ${err.message}`);
+      }
+      return;
+    }
+
+    if (fsm.step === 'ADMIN_API_PARTNER_RL') {
+      const partnerId = String(fsm.data?.partnerId || '').trim();
+      const rl = Number.parseInt(text.trim(), 10);
+      if (!Number.isFinite(rl) || rl < 1 || rl > 10000) {
+        await telegramClient.sendMessage(chatId, '⚠️ Rate limit must be an integer between 1 and 10000 requests/min:');
+        return;
+      }
+      await redis.clearFsmState(userId);
+      try {
+        const updated = await partnerApiService.setPartnerRateLimit(partnerId, rl, userId);
+        await this.renderAdminPartnerApiDetail(
+          chatId,
+          undefined,
+          partnerId,
+          `✅ Rate Limit updated to \`${updated.rateLimitPerMin} req/min\`.`
+        );
+      } catch (err: any) {
+        await this.renderAdminPartnerApiDashboard(chatId, undefined, `❌ ${err.message}`);
+      }
       return;
     }
 
@@ -7536,9 +7729,10 @@ export class AdminHandler {
       `🚀 *AUTO CHANNEL ANNOUNCEMENTS*\n\n` +
       `• Status: *${cfg.enabled ? '✅ Enabled' : '⏸️ Paused'}*\n` +
       `• Deep Links: *${cfg.includeDeepLink ? '✅ Included' : '❌ Off'}*\n` +
+      `• Price Change Alerts: *${cfg.announcePriceChanges ? '✅ Enabled' : '⏸️ Off'}*\n` +
       `• Target Channels: \`${cfg.channels.length}\`\n` +
       (cfg.lastAnnouncedAt ? `• Last Sent: \`${cfg.lastAnnouncedAt.slice(0, 16).replace('T', ' ')}Z\`\n\n` : '\n') +
-      `_Automatically broadcasts formatted announcements whenever you create a new product, plan, category, or XERO Exclusive service._\n\n`;
+      `_Automatically broadcasts formatted announcements whenever a New Product, New Plan, Price Change, New Category, or XERO Exclusive service occurs._\n\n`;
 
     const rows: any[][] = [
       ButtonBuilder.buildActionRow([
@@ -7558,11 +7752,18 @@ export class AdminHandler {
         }),
       ]),
       ButtonBuilder.buildActionRow([
-        ButtonBuilder.buildButton({ text: 'Add Channel', fallbackEmoji: '➕', style: 'success', callbackData: 'adm:ch_ann_add', forceVisible: true }),
-        ButtonBuilder.buildButton({ text: 'Import Promo Ch', fallbackEmoji: '📥', style: 'primary', callbackData: 'adm:ch_ann_imp', forceVisible: true }),
+        ButtonBuilder.buildButton({
+          text: cfg.announcePriceChanges ? 'Price Alerts: ON' : 'Price Alerts: OFF',
+          fallbackEmoji: '💰',
+          style: cfg.announcePriceChanges ? 'success' : 'default',
+          callbackData: 'adm:ch_ann_pc',
+          forceVisible: true,
+        }),
+        ButtonBuilder.buildButton({ text: 'Send Test Alert', fallbackEmoji: '📣', style: 'primary', callbackData: 'adm:ch_ann_test', forceVisible: true }),
       ]),
       ButtonBuilder.buildActionRow([
-        ButtonBuilder.buildButton({ text: 'Send Test Alert', fallbackEmoji: '📣', style: 'primary', callbackData: 'adm:ch_ann_test', forceVisible: true }),
+        ButtonBuilder.buildButton({ text: 'Add Channel', fallbackEmoji: '➕', style: 'success', callbackData: 'adm:ch_ann_add', forceVisible: true }),
+        ButtonBuilder.buildButton({ text: 'Import Promo Ch', fallbackEmoji: '📥', style: 'primary', callbackData: 'adm:ch_ann_imp', forceVisible: true }),
       ]),
     ];
 
@@ -7709,6 +7910,165 @@ export class AdminHandler {
         ButtonBuilder.buildButton({ text: 'Store Hub', fallbackEmoji: '🛍️', style: 'default', callbackData: 'adm:sec:store', forceVisible: true }),
       ])
     );
+
+    const markup = { inline_keyboard: rows };
+    if (messageId) {
+      await telegramClient.editMessageText(chatId, messageId, text.slice(0, 3900), { reply_markup: markup });
+    } else {
+      await telegramClient.sendMessage(chatId, text.slice(0, 3900), { reply_markup: markup });
+    }
+  }
+
+  private async renderAdminPartnerApiDashboard(
+    chatId: number,
+    messageId?: number,
+    notice?: string
+  ): Promise<void> {
+    const summary = await partnerApiService.getDashboardSummary();
+    let text =
+      (notice ? `${notice}\n\n━━━━━━━━━━━━\n\n` : '') +
+      `🔑 *MASTER XERO PARTNER API DASHBOARD*\n\n` +
+      `📊 *Usage Statistics (Platform Summary):*\n` +
+      `• Active Partners: \`${summary.activePartners}\` / \`${summary.totalPartners}\`\n` +
+      `• Requests Today: \`${summary.requestsToday}\` (Total: \`${summary.totalRequests}\`)\n` +
+      `• Orders Today: \`${summary.ordersToday}\` (Total: \`${summary.totalOrders}\`)\n` +
+      `• Revenue Today: \`$${summary.revenueTodayUsdt} USDT\`\n` +
+      `• Total Revenue: \`$${summary.totalRevenueUsdt} USDT\`\n\n`;
+
+    const rows: any[][] = [
+      ButtonBuilder.buildActionRow([
+        ButtonBuilder.buildButton({
+          text: 'Generate Partner API Key',
+          fallbackEmoji: '➕',
+          style: 'success',
+          callbackData: 'adm:api_new',
+          forceVisible: true,
+        }),
+        ButtonBuilder.buildButton({
+          text: 'Refresh',
+          fallbackEmoji: '🔄',
+          style: 'default',
+          callbackData: 'adm:api',
+          forceVisible: true,
+        }),
+      ]),
+    ];
+
+    if (summary.partners.length === 0) {
+      text += `_No verified Partner API keys created yet. Tap "Generate Partner API Key" to issue a live \`mx_live_xxxxx\` key._`;
+    } else {
+      text += `*Verified Partners:*\n\n`;
+      for (const p of summary.partners.slice(0, 10)) {
+        const statusBadge = p.isActive ? '✅ ACTIVE' : '⛔ REVOKED';
+        text +=
+          `• *Partner Name:* ${this.escapeDiagMarkdown(p.name)}\n` +
+          `  • API Key: \`${this.escapeDiagMarkdown(p.keyPrefix)}\`\n` +
+          `  • Active Status: *${statusBadge}*\n` +
+          `  • Requests Today: \`${p.requestsToday}\` | Orders Today: \`${p.ordersToday}\`\n` +
+          `  • Revenue: \`$${p.revenueTodayUsdt} USDT\` (Total: \`$${p.totalRevenueUsdt} USDT\`)\n` +
+          `  • Rate Limit: \`${p.rateLimitPerMin} req/min\`\n\n`;
+
+        rows.push(
+          ButtonBuilder.buildActionRow([
+            ButtonBuilder.buildButton({
+              text: `${p.isActive ? '🟢' : '🔴'} ${p.name} • ${p.requestsToday} req • $${p.revenueTodayUsdt}`.slice(0, 52),
+              style: p.isActive ? 'primary' : 'default',
+              callbackData: `adm:api_v:${p.id}`,
+              forceVisible: true,
+            }),
+          ])
+        );
+      }
+    }
+
+    rows.push(
+      ButtonBuilder.buildActionRow([
+        ButtonBuilder.buildButton({ text: 'Overview', fallbackEmoji: '📊', style: 'default', callbackData: 'adm:dash', forceVisible: true }),
+        ButtonBuilder.buildButton({ text: 'Control Center', fallbackEmoji: '👑', style: 'default', callbackData: 'adm:main', forceVisible: true }),
+      ])
+    );
+
+    const markup = { inline_keyboard: rows };
+    if (messageId) {
+      await telegramClient.editMessageText(chatId, messageId, text.slice(0, 3900), { reply_markup: markup });
+    } else {
+      await telegramClient.sendMessage(chatId, text.slice(0, 3900), { reply_markup: markup });
+    }
+  }
+
+  private async renderAdminPartnerApiDetail(
+    chatId: number,
+    messageId: number | undefined,
+    partnerId: string,
+    notice?: string
+  ): Promise<void> {
+    const partner = await partnerApiService.getPartnerById(partnerId);
+    if (!partner) {
+      await this.renderAdminPartnerApiDashboard(chatId, messageId, '⚠️ Partner API key not found.');
+      return;
+    }
+
+    const statusBadge = partner.isActive ? '✅ ACTIVE' : '⛔ REVOKED';
+    const text =
+      (notice ? `${notice}\n\n━━━━━━━━━━━━\n\n` : '') +
+      `🔑 *PARTNER API DETAILS*\n\n` +
+      `• *Partner Name:* ${this.escapeDiagMarkdown(partner.name)}\n` +
+      `• *API Key:* \`${this.escapeDiagMarkdown(partner.keyPrefix)}\`\n` +
+      `• *Active Status:* *${statusBadge}*\n` +
+      `• *Bound Account:* \`${this.escapeDiagMarkdown(partner.userId)}\`\n` +
+      `• *Rate Limit:* \`${partner.rateLimitPerMin} req/min\`\n` +
+      `• *Scopes:* \`${this.escapeDiagMarkdown(partner.scopes.join(', '))}\`\n\n` +
+      `📈 *Usage Statistics:*\n` +
+      `• *Requests Today:* \`${partner.requestsToday}\`\n` +
+      `• *Total Requests:* \`${partner.totalRequests}\`\n` +
+      `• *Orders Today:* \`${partner.ordersToday}\`\n` +
+      `• *Total Orders:* \`${partner.totalOrders}\`\n` +
+      `• *Revenue:* \`$${partner.revenueTodayUsdt} USDT\` (All-Time: \`$${partner.totalRevenueUsdt} USDT\`)\n` +
+      (partner.lastUsedAt ? `• *Last Used:* \`${partner.lastUsedAt.slice(0, 19).replace('T', ' ')}Z\`\n` : '');
+
+    const rows: any[][] = [
+      ButtonBuilder.buildActionRow([
+        ButtonBuilder.buildButton({
+          text: 'Rotate API Key',
+          fallbackEmoji: '🔄',
+          style: 'primary',
+          callbackData: `adm:api_rot:${partner.id}`,
+          forceVisible: true,
+        }),
+        ButtonBuilder.buildButton({
+          text: partner.isActive ? 'Revoke Key' : 'Activate Key',
+          fallbackEmoji: partner.isActive ? '⛔' : '✅',
+          style: partner.isActive ? 'danger' : 'success',
+          callbackData: `adm:api_tog:${partner.id}`,
+          forceVisible: true,
+        }),
+      ]),
+      ButtonBuilder.buildActionRow([
+        ButtonBuilder.buildButton({
+          text: `Rate Limit (${partner.rateLimitPerMin}/min)`,
+          fallbackEmoji: '⚡',
+          style: 'default',
+          callbackData: `adm:api_rl:${partner.id}`,
+          forceVisible: true,
+        }),
+      ]),
+      ButtonBuilder.buildActionRow([
+        ButtonBuilder.buildButton({
+          text: 'API Dashboard',
+          fallbackEmoji: '⬅️',
+          style: 'default',
+          callbackData: 'adm:api',
+          forceVisible: true,
+        }),
+        ButtonBuilder.buildButton({
+          text: 'Control Center',
+          fallbackEmoji: '👑',
+          style: 'default',
+          callbackData: 'adm:main',
+          forceVisible: true,
+        }),
+      ]),
+    ];
 
     const markup = { inline_keyboard: rows };
     if (messageId) {

@@ -1013,18 +1013,21 @@ export function getAdminOverviewKeyboard(): TelegramInlineKeyboardMarkup {
       inline_keyboard: filterNonEmptyRows([
         ButtonBuilder.buildActionRow([
           ButtonBuilder.buildButton({ text: 'Profit Analytics', fallbackEmoji: '📈', style: 'success', callbackData: 'adm:profit', forceVisible: true }),
+          ButtonBuilder.buildButton({ text: 'Partner API', fallbackEmoji: '🔑', style: 'primary', callbackData: 'adm:api', forceVisible: true }),
+        ]),
+        ButtonBuilder.buildActionRow([
           ButtonBuilder.buildButton({ text: 'Sync Catalogue', fallbackEmoji: '🔄', style: 'primary', callbackData: 'adm:sync', forceVisible: true }),
-        ]),
-        ButtonBuilder.buildActionRow([
           ButtonBuilder.buildButton({ text: 'Pending Deposits', fallbackEmoji: '💳', style: 'primary', callbackData: 'adm:dep', forceVisible: true }),
+        ]),
+        ButtonBuilder.buildActionRow([
           ButtonBuilder.buildButton({ text: 'Launch Audit', fallbackEmoji: '🚀', style: 'success', callbackData: 'adm:audit', forceVisible: true }),
-        ]),
-        ButtonBuilder.buildActionRow([
           ButtonBuilder.buildButton({ text: 'Perf Benchmark', fallbackEmoji: '⚡', style: 'default', callbackData: 'adm:perf', forceVisible: true }),
-          ButtonBuilder.buildButton({ text: 'System Health', fallbackEmoji: '🩺', style: 'default', callbackData: 'adm:hlth', forceVisible: true }),
         ]),
         ButtonBuilder.buildActionRow([
+          ButtonBuilder.buildButton({ text: 'System Health', fallbackEmoji: '🩺', style: 'default', callbackData: 'adm:hlth', forceVisible: true }),
           ButtonBuilder.buildButton({ text: 'Diagnostics', fallbackEmoji: '🔬', style: 'default', callbackData: 'adm:diag', forceVisible: true }),
+        ]),
+        ButtonBuilder.buildActionRow([
           ButtonBuilder.buildButton({ text: 'Control Center', fallbackEmoji: '⬅️', style: 'default', callbackData: 'adm:main', forceVisible: true }),
         ]),
       ]),
@@ -1064,6 +1067,7 @@ export function getAdminStoreSectionKeyboard(): TelegramInlineKeyboardMarkup {
           ButtonBuilder.buildButton({ text: 'Profit Analytics', fallbackEmoji: '📈', style: 'success', callbackData: 'adm:profit', forceVisible: true }),
         ]),
         ButtonBuilder.buildActionRow([
+          ButtonBuilder.buildButton({ text: 'Partner API', fallbackEmoji: '🔑', style: 'primary', callbackData: 'adm:api', forceVisible: true }),
           ButtonBuilder.buildButton({ text: 'Control Center', fallbackEmoji: '⬅️', style: 'default', callbackData: 'adm:main', forceVisible: true }),
         ]),
       ]),
