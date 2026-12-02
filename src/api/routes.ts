@@ -212,9 +212,7 @@ apiRouter.get(['/docs', '/api-docs'], (_req: Request, res: Response) => {
       <p>Connect any website or application to MASTER XERO. MASTER XERO automatically handles pricing, availability, fulfillment and delivery internally. No additional integrations are required.</p>
       <pre>Website / Application
    ↓
-MASTER XERO API V1
-   ↓
-MASTER XERO Core Backend</pre>
+MASTER XERO API V1</pre>
     </section>
 
     <section id="baseurl">
@@ -273,7 +271,7 @@ print(res.json())</pre>
       <!-- 2. Products -->
       <div class="card" id="get-products">
         <h3><span class="badge get">GET</span> /api/v1/products</h3>
-        <p>Retrieve all 500+ mirrored products organized into clean product families and ordered token/tier plans.</p>
+        <p>Retrieve available products and plans organized into clean product families and ordered token/tier plans.</p>
         
         <h4>cURL Example</h4>
         <pre>curl -X GET "https://masterxero-production.up.railway.app/api/v1/products" \\
