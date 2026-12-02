@@ -476,6 +476,49 @@ export class PartnerApiService {
       partners,
     };
   }
+
+  public async getPartnerByUserId(userId: string): Promise<PartnerApiClientDTO | null> {
+    await this.ensureSchemaColumns();
+    const row = await db.queryRow<any>('SELECT * FROM api_clients WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1', [userId]);
+    if (!row) return null;
+    return this.mapRowToDTO(row);
+  }
+
+  public async getOrCreatePartnerForUser(userId: string, name = 'Developer Partner'): Promise<{ partner: PartnerApiClientDTO; rawApiKey?: string; created: boolean }> {
+    const existing = await this.getPartnerByUserId(userId);
+    if (existing) {
+      return { partner: existing, created: false };
+    }
+    const created = await this.createPartner({
+      name: `${name} (${userId})`,
+      userId,
+      rateLimitPerMin: 120,
+      adminId: `USER_${userId}`,
+    });
+    return { partner: created.partner, rawApiKey: created.rawApiKey, created: true };
+  }
+
+  public async rotatePartnerKeyForUser(userId: string): Promise<{ partner: PartnerApiClientDTO; rawApiKey: string }> {
+    const existing = await this.getPartnerByUserId(userId);
+    if (!existing) {
+      const created = await this.getOrCreatePartnerForUser(userId);
+      if (created.rawApiKey) {
+        return { partner: created.partner, rawApiKey: created.rawApiKey };
+      }
+      throw new Error('Partner API key not found for user.');
+    }
+    return this.rotatePartnerKey(existing.id, `USER_${userId}`);
+  }
+
+  public async setPartnerStatusForUser(userId: string, isActive: boolean): Promise<PartnerApiClientDTO> {
+    const existing = await this.getPartnerByUserId(userId);
+    if (!existing) {
+      throw new Error('Partner API key not found for user.');
+    }
+    return this.setPartnerStatus(existing.id, isActive, `USER_${userId}`);
+  }
 }
 
 export const partnerApiService = new PartnerApiService();
+
+

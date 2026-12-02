@@ -64,6 +64,7 @@ export const REGISTERED_CUSTOMER_CALLBACKS = {
     'supp:v:',
     'supp:rep:',
     'lang:',
+    'api:',
   ],
 };
 

@@ -59,6 +59,7 @@ export function getCustomerMainInlineKeyboard(
       ]),
       ButtonBuilder.buildActionRow([
         ButtonBuilder.buildButton({ settingKey: 'btn.menu.support', lang, callbackData: 'm:supp' }),
+        ButtonBuilder.buildButton({ text: lang === 'ur' ? 'ڈیولپر API' : 'Developer API', fallbackEmoji: '🔑', style: 'primary', callbackData: 'm:api', forceVisible: true }),
       ]),
     ];
 
@@ -1315,3 +1316,100 @@ export function getAdminUiItemEditorKeyboard(item: UISettingRecord): TelegramInl
     ]),
   };
 }
+
+/**
+ * Customer API Center Keyboard
+ */
+export function getApiCenterKeyboard(hasKey: boolean, isActive: boolean, lang: SupportedLanguage = 'en'): TelegramInlineKeyboardMarkup {
+  return {
+    inline_keyboard: filterNonEmptyRows([
+      ButtonBuilder.buildActionRow([
+        ButtonBuilder.buildButton({
+          text: hasKey ? 'Rotate API Key' : 'Generate API Key',
+          fallbackEmoji: hasKey ? '🔄' : '➕',
+          style: 'success',
+          callbackData: 'api:rot',
+          forceVisible: true,
+        }),
+        ButtonBuilder.buildButton({
+          text: 'View API Key',
+          fallbackEmoji: '👁️',
+          style: 'primary',
+          callbackData: 'api:view',
+          forceVisible: true,
+        }),
+      ]),
+      ...(hasKey
+        ? [
+            ButtonBuilder.buildActionRow([
+              ButtonBuilder.buildButton({
+                text: isActive ? 'Revoke Key' : 'Activate Key',
+                fallbackEmoji: isActive ? '⛔' : '✅',
+                style: isActive ? 'danger' : 'success',
+                callbackData: 'api:tog',
+                forceVisible: true,
+              }),
+              ButtonBuilder.buildButton({
+                text: 'API Usage & Stats',
+                fallbackEmoji: '📊',
+                style: 'primary',
+                callbackData: 'api:usage',
+                forceVisible: true,
+              }),
+            ]),
+          ]
+        : []),
+      ButtonBuilder.buildActionRow([
+        ButtonBuilder.buildButton({
+          text: 'API Orders',
+          fallbackEmoji: '📦',
+          style: 'primary',
+          callbackData: 'api:ords',
+          forceVisible: true,
+        }),
+        ButtonBuilder.buildButton({
+          text: 'API Docs & Hub',
+          fallbackEmoji: '📚',
+          style: 'primary',
+          callbackData: 'api:docs',
+          forceVisible: true,
+        }),
+      ]),
+      ButtonBuilder.buildActionRow([
+        ButtonBuilder.buildButton({ settingKey: 'btn.nav.home', lang, callbackData: 'm:home', forceVisible: true }),
+      ]),
+    ]),
+  };
+}
+
+/**
+ * API Documentation Center Keyboard
+ */
+export function getApiDocsKeyboard(lang: SupportedLanguage = 'en'): TelegramInlineKeyboardMarkup {
+  const hostUrl = config.telegram.webhookUrl
+    ? new URL(config.telegram.webhookUrl).origin
+    : 'https://api.masterxero.com';
+
+  return {
+    inline_keyboard: filterNonEmptyRows([
+      ButtonBuilder.buildActionRow([
+        { text: '📖 API Documentation', url: `${hostUrl}/docs` },
+        { text: '🔌 OpenAPI / Swagger', url: `${hostUrl}/swagger` },
+      ]),
+      ButtonBuilder.buildActionRow([
+        { text: '📬 Postman Collection', url: `${hostUrl}/postman.json` },
+        { text: '📦 SDK Specifications', url: `${hostUrl}/docs/sdk/MASTER_XERO_SDK_SPECIFICATIONS.md` },
+      ]),
+      ButtonBuilder.buildActionRow([
+        ButtonBuilder.buildButton({
+          text: 'Back to API Center',
+          fallbackEmoji: '⬅️',
+          style: 'default',
+          callbackData: 'm:api',
+          forceVisible: true,
+        }),
+      ]),
+    ]),
+  };
+}
+

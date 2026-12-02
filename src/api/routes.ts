@@ -1,4 +1,6 @@
 import crypto from 'crypto';
+import path from 'path';
+import fs from 'fs';
 import { Router, Request, Response, NextFunction } from 'express';
 import { db } from '../db/index.js';
 import { config, getSanitizedConfig } from '../config/env.js';
@@ -98,6 +100,102 @@ apiRouter.get('/api/health', async (_req: Request, res: Response) => {
     res.status(500).json({ status: 'error', message: err.message });
   }
 });
+
+// Public API Documentation & Swagger Hosting Routes
+apiRouter.get(['/docs', '/api-docs'], (_req: Request, res: Response) => {
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>MASTER XERO API V1 — Developer Hub</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; max-width: 900px; margin: 40px auto; padding: 0 20px; color: #111; line-height: 1.6; background: #0f172a; color: #f8fafc; }
+    h1, h2 { color: #38bdf8; }
+    a { color: #38bdf8; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 24px; margin-bottom: 20px; }
+    code, pre { background: #090d16; padding: 2px 6px; border-radius: 6px; font-family: ui-monospace, monospace; color: #38bdf8; }
+    pre { padding: 16px; overflow-x: auto; }
+    .btn { display: inline-block; background: #2563eb; color: #fff; padding: 10px 18px; border-radius: 8px; font-weight: 600; margin-right: 10px; margin-bottom: 10px; }
+    .btn:hover { background: #1d4ed8; color: #fff; text-decoration: none; }
+  </style>
+</head>
+<body>
+  <h1>⚡ MASTER XERO API V1 Platform Hub</h1>
+  <p>Welcome to the official developer gateway. MASTER XERO API V1 provides unified access to 500+ digital products, loss-proof pricing, and multi-supplier failover routing.</p>
+  
+  <div class="card">
+    <h2>Quick Links</h2>
+    <a class="btn" href="/swagger" target="_blank">🔌 OpenAPI / Swagger UI</a>
+    <a class="btn" href="/openapi.yaml" target="_blank">📄 Raw OpenAPI Spec (YAML)</a>
+    <a class="btn" href="/postman.json" target="_blank">📬 Postman Collection</a>
+    <a class="btn" href="https://t.me/" target="_blank">🤖 Telegram Bot Center</a>
+  </div>
+
+  <div class="card">
+    <h2>Core Endpoints Overview</h2>
+    <ul>
+      <li><code>GET /api/v1/categories</code> — List V3 store categories</li>
+      <li><code>GET /api/v1/products</code> — List product families and ordered plans</li>
+      <li><code>GET /api/v1/product/:id</code> — Single product plan detail</li>
+      <li><code>GET /api/v1/search?q=...</code> — Indexed multi-plan search</li>
+      <li><code>GET /api/v1/quote?productId=...&quantity=...</code> — Live price & stock quote</li>
+      <li><code>POST /api/v1/order</code> — Idempotent order execution & instant delivery</li>
+      <li><code>GET /api/v1/wallet</code> — USDT wallet balance & double-entry ledger history</li>
+      <li><code>GET /api/v1/stats</code> — Store catalog totals & Partner usage telemetry</li>
+    </ul>
+  </div>
+</body>
+</html>`);
+});
+
+apiRouter.get('/swagger', (_req: Request, res: Response) => {
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>MASTER XERO API V1 — Swagger UI</title>
+  <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5.11.0/swagger-ui.css" />
+</head>
+<body>
+  <div id="swagger-ui"></div>
+  <script src="https://unpkg.com/swagger-ui-dist@5.11.0/swagger-ui-bundle.js"></script>
+  <script>
+    window.onload = () => {
+      window.ui = SwaggerUIBundle({
+        url: '/openapi.yaml',
+        dom_id: '#swagger-ui',
+        presets: [SwaggerUIBundle.presets.apis, SwaggerUIBundle.SwaggerUIStandalonePreset],
+        layout: "BaseLayout",
+      });
+    };
+  </script>
+</body>
+</html>`);
+});
+
+apiRouter.get('/openapi.yaml', (_req: Request, res: Response) => {
+  const filePath = path.resolve(process.cwd(), 'docs/openapi/master-xero-v1.yaml');
+  if (fs.existsSync(filePath)) {
+    res.setHeader('Content-Type', 'text/yaml; charset=utf-8');
+    res.sendFile(filePath);
+  } else {
+    res.status(404).send('OpenAPI spec not found');
+  }
+});
+
+apiRouter.get('/postman.json', (_req: Request, res: Response) => {
+  const filePath = path.resolve(process.cwd(), 'docs/postman/master-xero-v1.postman_collection.json');
+  if (fs.existsSync(filePath)) {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.sendFile(filePath);
+  } else {
+    res.status(404).send('Postman collection not found');
+  }
+});
+
 
 // Telegram Official Webhook Endpoint
 apiRouter.post('/api/telegram/webhook', async (req: Request, res: Response) => {
