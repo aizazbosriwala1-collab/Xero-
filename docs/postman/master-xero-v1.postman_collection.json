@@ -1,0 +1,358 @@
+{
+  "info": {
+    "_postman_id": "a9f8d7c6-b5e4-4f3a-9d2c-1e0f8a7b6c5d",
+    "name": "MASTER XERO API V1 — Partner & Website Collection",
+    "description": "Official Postman Collection for MASTER XERO API V1 (/api/v1/*). Covers Catalog, Categories, Product Families, Search, Live Quotes, Authenticated Orders, Wallet Ledger, Partner Stats, and Rate Limit Verification.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:3000/api/v1",
+      "type": "string"
+    },
+    {
+      "key": "partnerApiKey",
+      "value": "mx_live_replace_with_your_partner_key",
+      "type": "string"
+    },
+    {
+      "key": "masterApiKey",
+      "value": "replace_with_master_xero_api_key",
+      "type": "string"
+    },
+    {
+      "key": "sampleProductId",
+      "value": "sp_muse_1b",
+      "type": "string"
+    },
+    {
+      "key": "sampleOrderId",
+      "value": "ord_1764648000_ab12c",
+      "type": "string"
+    }
+  ],
+  "auth": {
+    "type": "apikey",
+    "apikey": [
+      {
+        "key": "key",
+        "value": "X-API-Key",
+        "type": "string"
+      },
+      {
+        "key": "value",
+        "value": "{{partnerApiKey}}",
+        "type": "string"
+      },
+      {
+        "key": "in",
+        "value": "header",
+        "type": "string"
+      }
+    ]
+  },
+  "item": [
+    {
+      "name": "1. Public Storefront & Catalog",
+      "item": [
+        {
+          "name": "GET API Manifest (/api/v1/)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/",
+              "host": ["{{baseUrl}}"],
+              "path": [""]
+            }
+          }
+        },
+        {
+          "name": "GET Categories (/api/v1/categories)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('Categories array returned', function () {",
+                  "  const json = pm.response.json();",
+                  "  pm.expect(json.ok).to.eql(true);",
+                  "  pm.expect(json.categories).to.be.an('array');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/categories",
+              "host": ["{{baseUrl}}"],
+              "path": ["categories"]
+            }
+          }
+        },
+        {
+          "name": "GET Products — Grouped Families (/api/v1/products)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('Zero supplier leakage', function () {",
+                  "  const raw = pm.response.text();",
+                  "  pm.expect(raw).to.not.include('supplier_cost');",
+                  "  pm.expect(raw).to.not.include('latest_cost');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/products?page=1&pageSize=20",
+              "host": ["{{baseUrl}}"],
+              "path": ["products"],
+              "query": [
+                { "key": "page", "value": "1" },
+                { "key": "pageSize", "value": "20" },
+                { "key": "categoryId", "value": "cat_ai-tools", "disabled": true },
+                { "key": "flat", "value": "true", "disabled": true }
+              ]
+            }
+          }
+        },
+        {
+          "name": "GET Single Family by familyKey (/api/v1/products?family=muse_ai)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/products?family=muse_ai",
+              "host": ["{{baseUrl}}"],
+              "path": ["products"],
+              "query": [
+                { "key": "family", "value": "muse_ai" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "GET Single Product Plan Detail (/api/v1/product/:id)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/product/{{sampleProductId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["product", "{{sampleProductId}}"]
+            }
+          }
+        },
+        {
+          "name": "GET Search Families (/api/v1/search?q=muse)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/search?q=muse&page=1&pageSize=12",
+              "host": ["{{baseUrl}}"],
+              "path": ["search"],
+              "query": [
+                { "key": "q", "value": "muse" },
+                { "key": "page", "value": "1" },
+                { "key": "pageSize", "value": "12" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "GET Live Quote (/api/v1/quote)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/quote?productId={{sampleProductId}}&quantity=1",
+              "host": ["{{baseUrl}}"],
+              "path": ["quote"],
+              "query": [
+                { "key": "productId", "value": "{{sampleProductId}}" },
+                { "key": "quantity", "value": "1" }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Authenticated Partner API (mx_live_xxxxx)",
+      "item": [
+        {
+          "name": "POST Place Order (/api/v1/order)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const json = pm.response.json();",
+                  "if (json.ok && json.order && json.order.orderId) {",
+                  "  pm.collectionVariables.set('sampleOrderId', json.order.orderId);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-API-Key", "value": "{{partnerApiKey}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"productId\": \"{{sampleProductId}}\",\n  \"quantity\": 1,\n  \"customerEmail\": \"customer@example.com\",\n  \"expectedUnitPrice\": \"2.50\",\n  \"idempotencyKey\": \"ord_postman_{{$timestamp}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/order",
+              "host": ["{{baseUrl}}"],
+              "path": ["order"]
+            }
+          }
+        },
+        {
+          "name": "GET Order Status & Credentials (/api/v1/order/:id)",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "X-API-Key", "value": "{{partnerApiKey}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/order/{{sampleOrderId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["order", "{{sampleOrderId}}"]
+            }
+          }
+        },
+        {
+          "name": "GET Order History (/api/v1/orders)",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "X-API-Key", "value": "{{partnerApiKey}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/orders?limit=20",
+              "host": ["{{baseUrl}}"],
+              "path": ["orders"],
+              "query": [
+                { "key": "limit", "value": "20" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "GET Wallet Balance & Ledger (/api/v1/wallet)",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "X-API-Key", "value": "{{partnerApiKey}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/wallet?limit=10",
+              "host": ["{{baseUrl}}"],
+              "path": ["wallet"],
+              "query": [
+                { "key": "limit", "value": "10" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "GET Partner & Store Stats (/api/v1/stats)",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "X-API-Key", "value": "{{partnerApiKey}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/stats",
+              "host": ["{{baseUrl}}"],
+              "path": ["stats"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Rate Limit & Security Verification",
+      "item": [
+        {
+          "name": "Verify Rate-Limit Headers on Partner Request",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Rate limit headers exist', function () {",
+                  "  pm.response.to.have.header('X-RateLimit-Limit');",
+                  "  pm.response.to.have.header('X-RateLimit-Remaining');",
+                  "  pm.response.to.have.header('X-RateLimit-Reset');",
+                  "  pm.response.to.have.header('X-Master-Xero-Api-Version');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "X-API-Key", "value": "{{partnerApiKey}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/stats",
+              "host": ["{{baseUrl}}"],
+              "path": ["stats"]
+            }
+          }
+        },
+        {
+          "name": "Verify 401 on Invalid Partner API Key",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Returns 401 Unauthorized', function () {",
+                  "  pm.response.to.have.status(401);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "X-API-Key", "value": "mx_live_invalid000000000000000000000000" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/wallet",
+              "host": ["{{baseUrl}}"],
+              "path": ["wallet"]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

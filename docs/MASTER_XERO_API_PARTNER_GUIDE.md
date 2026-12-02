@@ -1,35 +1,51 @@
 # MASTER XERO Partner API Guide
 
 Version: `1.0.0`  
-Key Format: `mx_live_<32_hex_chars>`
+Key Format: `mx_live_<32_hex_chars>`  
+API Reference: [`docs/MASTER_XERO_API_V1.md`](./MASTER_XERO_API_V1.md)  
+Error Reference: [`docs/MASTER_XERO_ERROR_CODES.md`](./MASTER_XERO_ERROR_CODES.md)
 
 ## Overview
 
-Verified partners and resellers can integrate directly with the MASTER XERO catalog and instant delivery engine using a dedicated **MASTER XERO Partner API Key** (`mx_live_xxxxx`).
+Verified partners and resellers integrate directly with the MASTER XERO catalog and instant delivery engine using a dedicated **MASTER XERO Partner API Key** (`mx_live_xxxxx`).
 
-All partner requests are routed through the MASTER XERO Core Backend and Multi-Supplier Router (`AiToolShop`, `NyStore`, `Cuppon'sHub`, `ZFour`, `AIVault Hub`) while maintaining a single unified USDT wallet and product catalog.
+All partner requests route through the MASTER XERO Core Backend and Multi-Supplier Failover Router (`AiToolShop`, `NyStore`, `Cuppon'sHub`, `ZFour`, `AIVault Hub`) with:
+- A dedicated bound USDT wallet (`api_clients.user_id`)
+- Unified retail catalog & real-time Loss-Proof Smart Pricing
+- Idempotent order placement and AES-256-GCM encrypted credential storage
+- Per-partner rate limits and real-time usage telemetry
 
 ---
 
-## 1. Obtaining & Managing Your Partner API Key
+## 1. Onboarding Checklist
 
-1. **Issuance**: A MASTER XERO Administrator generates your partner profile in the **🔑 Partner API Dashboard** (Telegram Admin Control Center -> `🔑 Partner API` or `POST /api/admin/partners`).
-2. **Key Format**:
+1. **Partner Profile Creation**: A MASTER XERO Administrator generates your key via Telegram (`Admin -> 🔑 Partner API -> ➕ Generate Partner Key`) or `POST /api/admin/partners`.
+2. **Wallet Funding**: Your Partner account is bound server-side to a dedicated `userId` and USDT wallet. Confirm balance via `GET /api/v1/wallet`.
+3. **Catalog Sync**: Fetch `GET /api/v1/categories` and `GET /api/v1/products` to populate your storefront.
+4. **Checkout Integration**: Always validate live pricing (`GET /api/v1/quote`) and pass a deterministic `idempotencyKey` + `expectedUnitPrice` on `POST /api/v1/order`.
+
+---
+
+## 2. Obtaining, Rotating & Revoking Keys
+
+1. **Key Format**:
    ```text
    mx_live_8f4a9c2e1b7d6043a5e9c1d2f8b407e1
    ```
-3. **One-Time Display & Hashing**:
-   - The full `mx_live_xxxxx` key is displayed **only once** upon generation or rotation.
+2. **One-Time Secret Display**:
+   - The raw `mx_live_xxxxx` key is displayed **only once** upon generation or rotation.
    - MASTER XERO stores only the SHA-256 digest (`key_hash`) and a masked display prefix (`mx_live_8f4a9c...07e1`).
-4. **Key Rotation & Revocation**:
-   - **Rotation**: Admins can rotate a partner key at any time (`🔄 Rotate API Key`). The old key is invalidated immediately, while your bound wallet balance, order history, and analytics are preserved.
-   - **Revocation**: Compromised or paused keys can be revoked (`⛔ Revoke Key`) and reactivated (`✅ Activate Key`) in real time.
+3. **Rotation (`🔄 Rotate API Key`)**:
+   - Immediately invalidates the old key (`401 Unauthorized` on subsequent calls) and issues a fresh `mx_live_*` token.
+   - Your bound wallet balance, ledger history, order history, and analytics remain intact.
+4. **Revocation (`⛔ Revoke Key` / `✅ Activate Key`)**:
+   - Disabled keys are rejected immediately with `HTTP 401`.
 
 ---
 
-## 2. Authentication Headers
+## 3. Authentication Headers
 
-Pass your Partner API key on every request using either `X-API-Key` (recommended) or `Authorization: Bearer`:
+Send your key via `X-API-Key` (recommended) or `Authorization: Bearer`:
 
 ```http
 GET /api/v1/wallet HTTP/1.1
@@ -38,26 +54,35 @@ X-API-Key: mx_live_8f4a9c2e1b7d6043a5e9c1d2f8b407e1
 Accept: application/json
 ```
 
+> **Security Rule:** Never embed your `mx_live_*` key in browser client-side JavaScript or mobile app binaries. Always call MASTER XERO from your backend server.
+
 ---
 
-## 3. Rate Limits & Best Practices
+## 4. Rate Limits, Backoff & Dashboard Telemetry
 
 Each Partner API key has a configurable per-minute rate limit (`rate_limit_per_min`, default `120 req/min`).
 
-Inspect the response headers on every call:
+Inspect response headers on every request:
 
 | Header | Description |
 | :--- | :--- |
-| `X-RateLimit-Limit` | Maximum requests per 60-second window |
-| `X-RateLimit-Remaining` | Remaining requests in the current window |
+| `X-RateLimit-Limit` | Maximum requests allowed in the current 60-second window |
+| `X-RateLimit-Remaining` | Remaining requests before `429 Too Many Requests` |
 | `X-RateLimit-Reset` | UTC epoch timestamp (seconds) when the window resets |
 
-- **Caching Catalog Reads**: Cache `GET /api/v1/categories` and `GET /api/v1/products` for 30–60 seconds on your storefront, and call `GET /api/v1/quote?productId=...&quantity=...` right before checkout.
-- **Idempotent Ordering**: Always supply a deterministic `idempotencyKey` in `POST /api/v1/order` so network retries never double-order.
+### Handling `429 Rate Limited`
+If you receive `HTTP 429`, read `rateLimit.resetEpochSeconds` (or `X-RateLimit-Reset`) and wait until `resetEpochSeconds - Math.floor(Date.now() / 1000) + 1` seconds before retrying.
+
+### Partner Usage Telemetry (`GET /api/v1/stats`)
+Partners can inspect their live metrics at any time:
+- `requestsToday` / `totalRequests`
+- `ordersToday` / `totalOrders`
+- `revenueTodayUsdt` / `totalRevenueUsdt`
+- `rateLimitPerMin`, `isActive`, `keyPrefix`
 
 ---
 
-## 4. End-to-End Purchase Workflow
+## 5. End-to-End Purchase Workflow
 
 ### Step 1: Check Wallet Balance & Partner Stats
 ```bash
@@ -77,7 +102,7 @@ curl -s -H "X-API-Key: mx_live_xxxxx" \
   "https://your-domain.com/api/v1/quote?productId=sp_muse_1b&quantity=1"
 ```
 
-### Step 4: Place Order
+### Step 4: Place Order (with Idempotency & Price Lock)
 ```bash
 curl -s -X POST https://your-domain.com/api/v1/order \
   -H "Content-Type: application/json" \
@@ -85,12 +110,15 @@ curl -s -X POST https://your-domain.com/api/v1/order \
   -d '{
     "productId": "sp_muse_1b",
     "quantity": 1,
+    "expectedUnitPrice": "2.50",
     "idempotencyKey": "partner_order_10001"
   }'
 ```
 
 ### Step 5: Retrieve Order & Credentials
+If `status` is `PENDING` / `PROCESSING` (for async supplier deliveries), poll `GET /api/v1/order/{id}` with exponential backoff (e.g. `2s -> 4s -> 8s`):
+
 ```bash
 curl -s -H "X-API-Key: mx_live_xxxxx" \
-  https://your-domain.com/api/v1/order/ORD-123456
+  https://your-domain.com/api/v1/order/ord_1764648000_ab12c
 ```

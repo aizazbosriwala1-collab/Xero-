@@ -1,0 +1,977 @@
+openapi: 3.0.3
+info:
+  title: MASTER XERO API V1
+  version: 1.0.0
+  description: |
+    Official OpenAPI 3.0.3 specification for the **MASTER XERO API V1** (`/api/v1/*`).
+    Powers the Official Website, Partner Storefronts (`mx_live_xxxxx`), and Mobile Applications
+    with zero direct supplier coupling.
+  contact:
+    name: MASTER XERO Platform Engineering
+    url: https://developers.masterxero.com
+servers:
+  - url: https://api.masterxero.com
+    description: Production Gateway
+  - url: http://localhost:3000
+    description: Local Development Server
+tags:
+  - name: Manifest
+    description: API discovery and capability manifest
+  - name: Catalog
+    description: Public categories, product families, plans, and search (zero supplier leakage)
+  - name: Quotes
+    description: Real-time retail USDT pricing and stock availability
+  - name: Orders
+    description: Authenticated idempotent order execution, credential retrieval, and order history
+  - name: Wallet
+    description: Authenticated USDT balance, locked funds, available balance, and ledger history
+  - name: Stats
+    description: Store catalog totals, account summary, and Partner API usage analytics
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: |
+        Pass either a Partner API Key (`mx_live_<32_hex>`) or the Master Website Key (`MASTER_XERO_API_KEY`).
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: API_KEY
+      description: |
+        Pass `Authorization: Bearer mx_live_<32_hex>` or `Authorization: Bearer <MASTER_XERO_API_KEY>`.
+  headers:
+    X-RateLimit-Limit:
+      description: Maximum requests allowed per 60-second window for the authenticated Partner API key
+      schema:
+        type: integer
+        example: 120
+    X-RateLimit-Remaining:
+      description: Remaining requests in the current 60-second window
+      schema:
+        type: integer
+        example: 119
+    X-RateLimit-Reset:
+      description: UTC epoch timestamp (seconds) when the current rate-limit window resets
+      schema:
+        type: integer
+        example: 1764648060
+    X-Master-Xero-Api-Version:
+      description: MASTER XERO API semantic version
+      schema:
+        type: string
+        example: 1.0.0
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [ok, error]
+      properties:
+        ok:
+          type: boolean
+          example: false
+        error:
+          type: string
+          example: "Unauthorized: invalid or revoked MASTER XERO API key."
+    RateLimitErrorResponse:
+      type: object
+      required: [ok, error, rateLimit]
+      properties:
+        ok:
+          type: boolean
+          example: false
+        error:
+          type: string
+          example: "Rate limit exceeded (120 requests/min). Retry after reset window."
+        rateLimit:
+          type: object
+          required: [limit, remaining, resetEpochSeconds]
+          properties:
+            limit:
+              type: integer
+              example: 120
+            remaining:
+              type: integer
+              example: 0
+            resetEpochSeconds:
+              type: integer
+              example: 1764648060
+    CategoryItem:
+      type: object
+      required: [id, slug, name, familyCount, planCount]
+      properties:
+        id:
+          type: string
+          example: cat_ai-tools
+        slug:
+          type: string
+          example: ai-tools
+        name:
+          type: string
+          example: "🧠 AI & Bots"
+        familyCount:
+          type: integer
+          example: 12
+        planCount:
+          type: integer
+          example: 34
+    PublicPlanDTO:
+      type: object
+      required:
+        - id
+        - name
+        - planLabel
+        - tierBadge
+        - description
+        - categoryId
+        - categoryName
+        - sellingPrice
+        - stock
+        - isUnlimited
+        - requiresEmail
+        - duration
+        - warrantySummary
+        - isFeatured
+        - isAvailable
+        - sortWeight
+      properties:
+        id:
+          type: string
+          example: sp_muse_1b
+        name:
+          type: string
+          example: Muse AI 1B
+        planLabel:
+          type: string
+          example: 1 Billion Tokens
+        tierBadge:
+          type: string
+          example: "🥉"
+        description:
+          type: string
+          example: "Muse AI 1 Billion Tokens — Instant delivery"
+        categoryId:
+          type: string
+          example: cat_ai-tools
+        categoryName:
+          type: string
+          example: "🧠 AI & Bots"
+        sellingPrice:
+          type: string
+          example: "2.50"
+        currency:
+          type: string
+          example: USDT
+        stock:
+          type: integer
+          example: 25
+        isUnlimited:
+          type: boolean
+          example: false
+        requiresEmail:
+          type: boolean
+          example: false
+        duration:
+          type: string
+          example: 1 Month
+        warrantySummary:
+          type: string
+          example: Full duration replacement warranty
+        isFeatured:
+          type: boolean
+          example: true
+        isAvailable:
+          type: boolean
+          example: true
+        sortWeight:
+          type: number
+          example: 1000000000
+        familyKey:
+          type: string
+          example: muse_ai
+        familyName:
+          type: string
+          example: Muse AI
+    ProductFamilyDTO:
+      type: object
+      required:
+        - familyKey
+        - familyName
+        - iconEmoji
+        - categoryId
+        - categorySlug
+        - categoryName
+        - planCount
+        - minPrice
+        - maxPrice
+        - plans
+      properties:
+        familyKey:
+          type: string
+          example: muse_ai
+        familyName:
+          type: string
+          example: Muse AI
+        iconEmoji:
+          type: string
+          example: "🧠"
+        categoryId:
+          type: string
+          example: cat_ai-tools
+        categorySlug:
+          type: string
+          example: ai-tools
+        categoryName:
+          type: string
+          example: "🧠 AI & Bots"
+        planCount:
+          type: integer
+          example: 5
+        minPrice:
+          type: string
+          example: "2.50"
+        maxPrice:
+          type: string
+          example: "35.00"
+        inStockCount:
+          type: integer
+          example: 5
+        isFeatured:
+          type: boolean
+          example: true
+        plans:
+          type: array
+          items:
+            $ref: '#/components/schemas/PublicPlanDTO'
+    QuoteDTO:
+      type: object
+      required:
+        - productId
+        - name
+        - planLabel
+        - categoryId
+        - categoryName
+        - unitPrice
+        - quantity
+        - totalPrice
+        - currency
+        - inStock
+        - stock
+        - isUnlimited
+        - requiresEmail
+        - duration
+      properties:
+        productId:
+          type: string
+          example: sp_muse_1b
+        name:
+          type: string
+          example: Muse AI 1B
+        planLabel:
+          type: string
+          example: 1 Billion Tokens
+        categoryId:
+          type: string
+          example: cat_ai-tools
+        categoryName:
+          type: string
+          example: "🧠 AI & Bots"
+        unitPrice:
+          type: string
+          example: "2.50"
+        quantity:
+          type: integer
+          example: 2
+        totalPrice:
+          type: string
+          example: "5.00"
+        currency:
+          type: string
+          example: USDT
+        inStock:
+          type: boolean
+          example: true
+        stock:
+          type: integer
+          example: 25
+        isUnlimited:
+          type: boolean
+          example: false
+        requiresEmail:
+          type: boolean
+          example: false
+        duration:
+          type: string
+          example: 1 Month
+    OrderCreateRequest:
+      type: object
+      required: [productId]
+      properties:
+        productId:
+          type: string
+          example: sp_muse_1b
+        quantity:
+          type: integer
+          minimum: 1
+          maximum: 50
+          default: 1
+          example: 1
+        customerEmail:
+          type: string
+          format: email
+          example: buyer@example.com
+        idempotencyKey:
+          type: string
+          example: ord_partner_20261202_0001
+        expectedUnitPrice:
+          type: string
+          example: "2.50"
+        userId:
+          type: string
+          description: Used only when authenticating with MASTER_XERO_API_KEY
+          example: "911252228"
+    OrderRecordDTO:
+      type: object
+      required:
+        - id
+        - productId
+        - productName
+        - quantity
+        - unitPrice
+        - totalPrice
+        - currency
+        - status
+        - deliveredItems
+        - createdAt
+      properties:
+        id:
+          type: string
+          example: ord_1764648000_ab12c
+        userId:
+          type: string
+          example: "911252228"
+        productId:
+          type: string
+          example: sp_muse_1b
+        productName:
+          type: string
+          example: Muse AI 1B
+        quantity:
+          type: integer
+          example: 1
+        unitPrice:
+          type: string
+          example: "2.50"
+        totalPrice:
+          type: string
+          example: "2.50"
+        currency:
+          type: string
+          example: USDT
+        customerEmail:
+          type: string
+          example: buyer@example.com
+        status:
+          type: string
+          enum: [PENDING, PROCESSING, COMPLETED, FAILED, REFUNDED]
+          example: COMPLETED
+        deliveredItems:
+          type: array
+          items:
+            type: string
+          example: ["MUSE-1B-KEY-982341"]
+        createdAt:
+          type: string
+          format: date-time
+    WalletDTO:
+      type: object
+      required: [userId, currency, balance, locked, available]
+      properties:
+        userId:
+          type: string
+          example: "911252228"
+        currency:
+          type: string
+          example: USDT
+        balance:
+          type: string
+          example: "50.00"
+        locked:
+          type: string
+          example: "0.00"
+        available:
+          type: string
+          example: "50.00"
+    WalletHistoryItem:
+      type: object
+      required: [id, entryType, amount, balanceAfter, reason, createdAt]
+      properties:
+        id:
+          type: string
+          example: led_1764648000_1
+        entryType:
+          type: string
+          enum: [CREDIT, LOCK, DEBIT, UNLOCK]
+          example: DEBIT
+        amount:
+          type: string
+          example: "2.5000"
+        balanceAfter:
+          type: string
+          example: "47.5000"
+        reason:
+          type: string
+          example: "Purchase order ord_1764648000_ab12c"
+        createdAt:
+          type: string
+          format: date-time
+paths:
+  /api/v1/:
+    get:
+      tags: [Manifest]
+      summary: Get API V1 manifest and endpoint directory
+      responses:
+        '200':
+          description: API Manifest
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    example: true
+                  api:
+                    type: string
+                    example: MASTER XERO API V1
+                  version:
+                    type: string
+                    example: 1.0.0
+                  architecture:
+                    type: string
+                  endpoints:
+                    type: object
+  /api/v1/categories:
+    get:
+      tags: [Catalog]
+      summary: List all V3 categories with live family and plan counts
+      responses:
+        '200':
+          description: Active categories list
+          headers:
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, categories, totalFamilies, totalPlans]
+                properties:
+                  ok:
+                    type: boolean
+                    example: true
+                  categories:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/CategoryItem'
+                  totalFamilies:
+                    type: integer
+                    example: 28
+                  totalPlans:
+                    type: integer
+                    example: 84
+  /api/v1/products:
+    get:
+      tags: [Catalog]
+      summary: List product families and plans (or fetch a single family by key)
+      parameters:
+        - name: categoryId
+          in: query
+          schema:
+            type: string
+          example: cat_ai-tools
+        - name: family
+          in: query
+          description: Optional familyKey to fetch a single family
+          schema:
+            type: string
+          example: muse_ai
+        - name: featured
+          in: query
+          schema:
+            type: string
+            enum: ['true', 'false']
+        - name: flat
+          in: query
+          description: Set to 'true' to also return a flattened plans array
+          schema:
+            type: string
+            enum: ['true', 'false']
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            default: 20
+            maximum: 100
+      responses:
+        '200':
+          description: Product families response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    example: true
+                  page:
+                    type: integer
+                    example: 1
+                  pageSize:
+                    type: integer
+                    example: 20
+                  totalFamilies:
+                    type: integer
+                    example: 12
+                  totalPages:
+                    type: integer
+                    example: 1
+                  families:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ProductFamilyDTO'
+                  plans:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PublicPlanDTO'
+        '404':
+          description: Product family not found (when ?family= is specified)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/product/{id}:
+    get:
+      tags: [Catalog]
+      summary: Get single product plan detail and parent product family
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          example: sp_muse_1b
+      responses:
+        '200':
+          description: Product detail and parent family
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, product]
+                properties:
+                  ok:
+                    type: boolean
+                    example: true
+                  product:
+                    $ref: '#/components/schemas/PublicPlanDTO'
+                  family:
+                    $ref: '#/components/schemas/ProductFamilyDTO'
+        '400':
+          description: Missing product ID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Product not found or unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/search:
+    get:
+      tags: [Catalog]
+      summary: Search product families and plans by keyword
+      parameters:
+        - name: q
+          in: query
+          required: true
+          description: Search query (max 120 characters)
+          schema:
+            type: string
+          example: muse
+        - name: categoryId
+          in: query
+          schema:
+            type: string
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            default: 12
+            maximum: 50
+      responses:
+        '200':
+          description: Ranked matching product families
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, query, page, pageSize, total, totalPages, families]
+                properties:
+                  ok:
+                    type: boolean
+                    example: true
+                  query:
+                    type: string
+                    example: muse
+                  page:
+                    type: integer
+                    example: 1
+                  pageSize:
+                    type: integer
+                    example: 12
+                  total:
+                    type: integer
+                    example: 1
+                  totalPages:
+                    type: integer
+                    example: 1
+                  families:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ProductFamilyDTO'
+        '400':
+          description: Search query exceeds 120 characters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/quote:
+    get:
+      tags: [Quotes]
+      summary: Get live retail USDT price and stock quote for a plan and quantity
+      parameters:
+        - name: productId
+          in: query
+          required: true
+          schema:
+            type: string
+          example: sp_muse_1b
+        - name: quantity
+          in: query
+          schema:
+            type: integer
+            default: 1
+            minimum: 1
+            maximum: 50
+      responses:
+        '200':
+          description: Live quote
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, quote]
+                properties:
+                  ok:
+                    type: boolean
+                    example: true
+                  quote:
+                    $ref: '#/components/schemas/QuoteDTO'
+        '400':
+          description: Missing productId parameter
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Product not found or unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/order:
+    post:
+      tags: [Orders]
+      summary: Place an idempotent order through the wallet and multi-supplier failover router
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderCreateRequest'
+      responses:
+        '200':
+          description: Order completed or queued
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, order]
+                properties:
+                  ok:
+                    type: boolean
+                    example: true
+                  order:
+                    type: object
+                    required: [orderId, status, deliveredItems, message]
+                    properties:
+                      orderId:
+                        type: string
+                        example: ord_1764648000_ab12c
+                      status:
+                        type: string
+                        example: COMPLETED
+                      deliveredItems:
+                        type: array
+                        items:
+                          type: string
+                        example: ["MUSE-1B-KEY-982341"]
+                      message:
+                        type: string
+                        example: Order fulfilled and delivered.
+        '400':
+          description: Validation error, insufficient balance, stock shortage, or price change
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing, invalid, or revoked API key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Partner API rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RateLimitErrorResponse'
+  /api/v1/order/{id}:
+    get:
+      tags: [Orders]
+      summary: Get single order status and decrypted credentials
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          example: ord_1764648000_ab12c
+      responses:
+        '200':
+          description: Sanitized order detail with decrypted credentials
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, order]
+                properties:
+                  ok:
+                    type: boolean
+                    example: true
+                  order:
+                    $ref: '#/components/schemas/OrderRecordDTO'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden (attempting to access another user's order)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Order not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/orders:
+    get:
+      tags: [Orders]
+      summary: List recent orders for the authenticated account
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 20
+            minimum: 1
+            maximum: 50
+        - name: userId
+          in: query
+          description: Required only when using MASTER_XERO_API_KEY
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Customer or partner order list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, orders]
+                properties:
+                  ok:
+                    type: boolean
+                    example: true
+                  orders:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/OrderRecordDTO'
+  /api/v1/wallet:
+    get:
+      tags: [Wallet]
+      summary: Get USDT wallet balance, locked funds, available balance, and ledger history
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 10
+            minimum: 1
+            maximum: 50
+        - name: userId
+          in: query
+          description: Required only when using MASTER_XERO_API_KEY
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Wallet summary and ledger history
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, wallet, history]
+                properties:
+                  ok:
+                    type: boolean
+                    example: true
+                  wallet:
+                    $ref: '#/components/schemas/WalletDTO'
+                  history:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/WalletHistoryItem'
+  /api/v1/stats:
+    get:
+      tags: [Stats]
+      summary: Get store totals, account balance/order summary, and Partner API usage analytics
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: userId
+          in: query
+          description: Optional userId when using MASTER_XERO_API_KEY
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Store, account, and partner telemetry
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, store]
+                properties:
+                  ok:
+                    type: boolean
+                    example: true
+                  store:
+                    type: object
+                    properties:
+                      categoriesCount:
+                        type: integer
+                        example: 9
+                      familiesCount:
+                        type: integer
+                        example: 28
+                      plansCount:
+                        type: integer
+                        example: 84
+                  account:
+                    type: object
+                    properties:
+                      userId:
+                        type: string
+                        example: "911252228"
+                      walletBalanceUsdt:
+                        type: string
+                        example: "50.00"
+                      walletAvailableUsdt:
+                        type: string
+                        example: "50.00"
+                      ordersCount:
+                        type: integer
+                        example: 4
+                  partner:
+                    type: object
+                    properties:
+                      partnerId:
+                        type: string
+                        example: mxp_mx5oglhr_j1o6
+                      partnerName:
+                        type: string
+                        example: Official Partner Store
+                      keyPrefix:
+                        type: string
+                        example: mx_live_aff7c8...5f86
+                      isActive:
+                        type: boolean
+                        example: true
+                      rateLimitPerMin:
+                        type: integer
+                        example: 120
+                      requestsToday:
+                        type: integer
+                        example: 42
+                      totalRequests:
+                        type: integer
+                        example: 1280
+                      ordersToday:
+                        type: integer
+                        example: 4
+                      totalOrders:
+                        type: integer
+                        example: 85
+                      revenueTodayUsdt:
+                        type: string
+                        example: "19.50"
+                      totalRevenueUsdt:
+                        type: string
+                        example: "412.00"
