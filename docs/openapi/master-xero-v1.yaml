@@ -10,8 +10,12 @@ info:
     name: MASTER XERO Platform Engineering
     url: https://developers.masterxero.com
 servers:
+  - url: https://masterxero-production.up.railway.app
+    description: Railway Production Gateway (Default)
+  - url: /
+    description: Current Environment (Relative)
   - url: https://api.masterxero.com
-    description: Production Gateway
+    description: Custom Production Domain (Optional)
   - url: http://localhost:3000
     description: Local Development Server
 tags:
