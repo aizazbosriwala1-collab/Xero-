@@ -40,7 +40,6 @@ import {
   getBackHomeKeyboard,
   getStaleMenuKeyboard,
   getApiCenterKeyboard,
-  getApiDocsKeyboard,
 } from '../keyboards.js';
 import { ButtonBuilder } from '../buttonBuilder.js';
 import { telegramClient } from '../client.js';
@@ -1287,66 +1286,7 @@ export class CustomerHandler {
       return;
     }
 
-    // Toggle API Key Status (Revoke / Activate)
-    if (data === 'api:tog') {
-      const current = await partnerApiService.getPartnerByUserId(userId);
-      if (!current) {
-        await this.renderMenu(chatId, messageId, userId, '⚠️ No active API key found.', getApiCenterKeyboard(false, false, lang));
-        return;
-      }
-      const nextActive = !current.isActive;
-      const updated = await partnerApiService.setPartnerStatusForUser(userId, nextActive);
-      const text = `✅ API Key status updated: *${updated.isActive ? 'Active 🟢' : 'Revoked ⛔'}*`;
-      await this.renderMenu(chatId, messageId, userId, text, getApiCenterKeyboard(true, updated.isActive, lang));
-      return;
-    }
 
-    // API Usage & Statistics
-    if (data === 'api:usage') {
-      const partner = await partnerApiService.getPartnerByUserId(userId);
-      if (!partner) {
-        await this.renderMenu(chatId, messageId, userId, '⚠️ No API key generated yet.', getApiCenterKeyboard(false, false, lang));
-        return;
-      }
-      const text =
-        `📊 *API Usage & Telemetry*\n\n` +
-        `Key Prefix: \`${partner.keyPrefix}\`\n` +
-        `Status: ${partner.isActive ? 'Active 🟢' : 'Revoked ⛔'}\n` +
-        `Rate Limit: \`${partner.rateLimitPerMin} requests/min\`\n\n` +
-        `📈 *Requests Today:* \`${partner.requestsToday}\`\n` +
-        `📈 *Total Requests:* \`${partner.totalRequests}\`\n` +
-        `📦 *Orders Today:* \`${partner.ordersToday}\`\n` +
-        `📦 *Total Orders:* \`${partner.totalOrders}\`\n` +
-        `💰 *Revenue Today:* \`${partner.revenueTodayUsdt} USDT\`\n` +
-        `💰 *Total Revenue:* \`${partner.totalRevenueUsdt} USDT\``;
-
-      await this.renderMenu(chatId, messageId, userId, text, getApiCenterKeyboard(true, partner.isActive, lang));
-      return;
-    }
-
-    // API Orders
-    if (data === 'api:ords') {
-      const orders = await orderService.getCustomerOrders(userId, 15);
-      if (orders.length === 0) {
-        await this.renderMenu(chatId, messageId, userId, '📦 No orders placed yet via your account.', getApiCenterKeyboard(true, true, lang));
-        return;
-      }
-      const lines = orders.map(o => `• \`${o.id}\` — *${o.productName}* (${o.status}) — $${o.totalPrice} USDT`);
-      const text = `📦 *Your Recent Orders*\n\n` + lines.join('\n');
-      await this.renderMenu(chatId, messageId, userId, text, getApiCenterKeyboard(true, true, lang));
-      return;
-    }
-
-    // API Documentation Center Hub
-    if (data === 'api:docs') {
-      const text =
-        `📚 *MASTER XERO API Documentation Center*\n\n` +
-        `Access our complete developer resources, OpenAPI specs, Postman collection, and language SDK guides below:`;
-      await this.renderMenu(chatId, messageId, userId, text, getApiDocsKeyboard(lang), {
-        skipNavSaveIfEdited: true,
-      });
-      return;
-    }
 
     // Support Hub (Open Ticket, My Tickets, FAQ)
     if (data === 'm:supp') {
