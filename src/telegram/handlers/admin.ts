@@ -2013,7 +2013,21 @@ export class AdminHandler {
         const summary =
           `${diag.ok ? '✅' : '⚠️'} *Driver Diagnostics (${this.escapeDiagMarkdown(diag.driverKey)})*\n` +
           `Latency: \`${diag.latencyMs}ms\`\n` +
-          diag.checks.map(c => `${c.ok ? '✅' : '❌'} *${this.escapeDiagMarkdown(c.name)}*: ${this.escapeDiagMarkdown(c.detail)}`).join('\n');
+          diag.checks
+            .map(c => {
+              const badge =
+                c.status === 'WARNING'
+                  ? '⚠️ [WARNING]'
+                  : c.status === 'PASS'
+                    ? '✅ [PASS]'
+                    : c.status === 'FAIL'
+                      ? '❌ [FAIL]'
+                      : c.ok
+                        ? '✅'
+                        : '❌';
+              return `${badge} *${this.escapeDiagMarkdown(c.name)}*: ${this.escapeDiagMarkdown(c.detail)}`;
+            })
+            .join('\n');
         await this.renderAdminSupplierDetail(chatId, messageId, supId, summary);
         return;
       }

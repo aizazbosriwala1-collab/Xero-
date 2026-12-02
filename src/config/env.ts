@@ -7,6 +7,7 @@ export const DEFAULT_VENTEBOT_BASE_URL = 'https://api.ventebot.example/v1';
 export const DEFAULT_NYSTORE_BASE_URL = 'https://nystoreofficial.shop';
 export const DEFAULT_CUPPONSHUB_BASE_URL = 'https://cupponhub.shop/reseller/api';
 export const DEFAULT_ZFOUR_BASE_URL = 'https://api.zfour.example/v1';
+export const DEFAULT_AIVAULTHUB_BASE_URL = 'https://reseller.aivaulthub.store/api/v1';
 
 export interface ExternalSupplierEnvConfig {
   baseUrl: string;
@@ -38,6 +39,7 @@ export interface AppConfig {
     nystore: ExternalSupplierEnvConfig;
     cupponshub: ExternalSupplierEnvConfig;
     zfour: ExternalSupplierEnvConfig;
+    aivaulthub: ExternalSupplierEnvConfig;
   };
   binance: {
     enabled: boolean;
@@ -219,6 +221,7 @@ export function buildConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       nystore: parseExtSupplier('NYSTORE_BASE_URL', 'NYSTORE_API_KEY', DEFAULT_NYSTORE_BASE_URL, 'NYSTORE_WEBHOOK_SECRET'),
       cupponshub: parseExtSupplier('CUPPONSHUB_BASE_URL', 'CUPPONSHUB_API_KEY', DEFAULT_CUPPONSHUB_BASE_URL),
       zfour: parseExtSupplier('ZFOUR_BASE_URL', 'ZFOUR_API_KEY', DEFAULT_ZFOUR_BASE_URL),
+      aivaulthub: parseExtSupplier('AIVAULTHUB_BASE_URL', 'AIVAULTHUB_API_KEY', DEFAULT_AIVAULTHUB_BASE_URL),
     },
     binance: {
       enabled: env.BINANCE_PAY_ENABLED === 'true',
@@ -301,6 +304,11 @@ export function getSanitizedConfig(): Record<string, unknown> {
         baseUrl: config.suppliers.zfour.baseUrl,
         baseUrlSource: config.suppliers.zfour.baseUrlSource,
         apiKeyConfigured: Boolean(config.suppliers.zfour.apiKey),
+      },
+      aivaulthub: {
+        baseUrl: config.suppliers.aivaulthub.baseUrl,
+        baseUrlSource: config.suppliers.aivaulthub.baseUrlSource,
+        apiKeyConfigured: Boolean(config.suppliers.aivaulthub.apiKey),
       },
     },
     binance: {

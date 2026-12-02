@@ -154,6 +154,29 @@ async function startServer() {
       .catch((err) => {
         logger.warn('Initial catalogue sync error (reseller API or network unavailable)', { error: err.message });
       });
+
+    if (config.suppliers.aivaulthub.apiKey) {
+      Promise.all([
+        supplierService.getSupplierControl('aivaulthub'),
+        supplierService.getSupplierControl('ventebot'),
+      ])
+        .then(async ([aiCtrl, vbCtrl]) => {
+          if (!aiCtrl.isEnabled || !aiCtrl.lastSyncAt || vbCtrl.isEnabled) {
+            const rep = await supplierService.validateAndReplaceVenteBotWithAIVaultHub('SYSTEM_BOOT');
+            logger.info('AIVault Hub startup validation finished', {
+              replaced: rep.replaced,
+              mirroredCount: rep.mirroredCount,
+              ventebotDisabled: rep.ventebotDisabled,
+              reason: rep.reason,
+            });
+          } else if (aiCtrl.isEnabled && aiCtrl.syncEnabled) {
+            await supplierService.syncSupplierViaDriver('aivaulthub');
+          }
+        })
+        .catch((err) => {
+          logger.warn('AIVault Hub startup validation error', { error: err.message });
+        });
+    }
   }, 1000);
 
   // 8. Graceful Shutdown handlers

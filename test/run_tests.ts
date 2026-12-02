@@ -10850,6 +10850,385 @@ export async function runComprehensiveTests() {
     }
   });
 
+  currentCategory = 'AIVault Hub Integration & VenteBot Replacement';
+  console.log(`\n--- ${currentCategory} ---`);
+
+  await it('AIVault 1: Official Contract (X-API-Key, /me, /products service_id + tiers/bulk, /quote, /order external_order_id, /order/{id}, /orders, /stats, /orders/export) & 8-Subsystem Diagnostics', 'mock_integration', async () => {
+    const adminId = String(config.telegram.adminIds[0]);
+    const custId = '989901';
+    await ensureAuditUser(custId, '50.0000');
+
+    const prodId = 'sp_aiv_gemini_1';
+    await db.query(
+      `INSERT INTO supplier_products (
+        id, supplier, supplier_product_id, original_name, original_description,
+        latest_cost, latest_stock, is_unlimited, is_available, supplier_type, raw_payload
+      ) VALUES ($1, 'aivaulthub', 'service_1', 'Gemini Pro 1 Month', 'AIVault Gemini Pro', '2.5000', 482, FALSE, TRUE, 'account', '{}')
+      ON CONFLICT (id) DO UPDATE SET is_available = TRUE, latest_cost = '2.5000', latest_stock = 482`,
+      [prodId]
+    );
+    await pricingService.setFixedRetailPrice(prodId, '6.00', adminId);
+
+    const prevLive = config.safety.liveOrderingEnabled;
+    (config.safety as any).liveOrderingEnabled = true;
+    const createdOrderIds: string[] = [];
+
+    try {
+      await supplierService.syncConfiguredSupplierEndpoints();
+      const drv = supplierDriverRegistry.getDriver('aivaulthub');
+      assert.strictEqual(drv.driverKey, 'aivaulthub');
+      assert.strictEqual(drv.isLiveImplemented, true);
+
+      await supplierService.setSupplierFlag('aivaulthub', 'is_enabled', true, adminId);
+      await supplierService.setSupplierFlag('aivaulthub', 'routing_enabled', true, adminId);
+      await supplierService.setSupplierFlag('aivaulthub', 'ordering_enabled', true, adminId);
+      await supplierService.setSupplierFlag('aivaulthub', 'sync_enabled', true, adminId);
+
+      // Base URL without /api/v1 must auto-normalize to https://reseller.aivaulthub.store/api/v1
+      supplierService.setTestAIVaultHubConfig({
+        baseUrl: 'https://mock-aivaulthub.local',
+        apiKey: 'sk_live_aivault_999',
+      });
+
+      const seenRequests: Array<{ url: string; method: string; body?: any }> = [];
+      let listLookupPoll = 0;
+
+      supplierService.setFetchOverride(async (url: string, init?: RequestInit) => {
+        const hdrs = (init?.headers || {}) as Record<string, string>;
+        if (hdrs['Authorization'] || hdrs['authorization'] || hdrs['X-API-Key'] !== 'sk_live_aivault_999') {
+          return new Response(
+            JSON.stringify({ error: 'missing_api_key', message: 'X-API-Key header is required.' }),
+            { status: 401 }
+          );
+        }
+        const parsedBody = init?.body ? JSON.parse(String(init.body)) : undefined;
+        seenRequests.push({ url, method: String(init?.method || 'GET'), body: parsedBody });
+
+        if (url === 'https://mock-aivaulthub.local/api/v1/me') {
+          return new Response(JSON.stringify({ chat_id: 123456789, balance: 145.5, currency: 'USD' }), { status: 200 });
+        }
+        if (url === 'https://mock-aivaulthub.local/api/v1/products') {
+          return new Response(JSON.stringify({
+            products: [
+              {
+                service_id: 'service_1',
+                name: 'Gemini Pro 1 Month',
+                stock: 482,
+                currency: 'USD',
+                cost: 2.5,
+                pricing_tiers: [
+                  { min_qty: 1, max_qty: 4, unit_price: 2.5 },
+                  { min_qty: 5, max_qty: 99, unit_price: 2.1 },
+                ],
+                bulk_discounts: [{ min_qty: 10, discount_percent: 10 }],
+              },
+              {
+                service_id: 'service_muse_ai',
+                name: 'Muse AI Pro Subscription',
+                stock: 35,
+                currency: 'USD',
+                pricing_tiers: [{ min_qty: 1, unit_price: 4.25 }],
+                bulk_discounts: [],
+              },
+            ],
+          }), { status: 200 });
+        }
+        if (url.startsWith('https://mock-aivaulthub.local/api/v1/quote?')) {
+          assert.ok(url.includes('service_id='), `AIVault /quote must use service_id param, got ${url}`);
+          assert.ok(!url.includes('product_id='), `AIVault /quote must NOT use product_id param, got ${url}`);
+          const u = new URL(url);
+          const sid = u.searchParams.get('service_id');
+          const qty = Number(u.searchParams.get('quantity') || '1');
+          const unit = sid === 'service_muse_ai' ? 4.25 : 2.5;
+          return new Response(JSON.stringify({
+            service_id: sid,
+            quantity: qty,
+            unit_price: unit,
+            total_price: unit * qty,
+            currency: 'USD',
+            stock: sid === 'service_muse_ai' ? 35 : 482,
+            in_stock: true,
+          }), { status: 200 });
+        }
+        if (url === 'https://mock-aivaulthub.local/api/v1/order' && init?.method === 'POST') {
+          assert.strictEqual(parsedBody.service_id, 'service_1');
+          assert.strictEqual(parsedBody.quantity, 2);
+          assert.ok(typeof parsedBody.external_order_id === 'string' && parsedBody.external_order_id.length > 0);
+          assert.strictEqual(parsedBody.product_id, undefined, 'AIVault POST /order must send service_id, not product_id');
+          return new Response(JSON.stringify({
+            id: 'aiv_ord_771',
+            external_order_id: parsedBody.external_order_id,
+            status: 'in_progress',
+          }), { status: 201 });
+        }
+        if (url === 'https://mock-aivaulthub.local/api/v1/order/aiv_ord_771') {
+          // Force first poll to fallback to GET /orders so both GET /order/{id} and GET /orders recovery paths are verified
+          if (listLookupPoll === 0) {
+            return new Response(JSON.stringify({ error: 'not_found' }), { status: 404 });
+          }
+          return new Response(JSON.stringify({
+            id: 'aiv_ord_771',
+            status: 'completed',
+            delivered_items: ['GEM-AIV-KEY-001', 'GEM-AIV-KEY-002'],
+          }), { status: 200 });
+        }
+        if (url.startsWith('https://mock-aivaulthub.local/api/v1/order/')) {
+          return new Response(JSON.stringify({ error: 'not_found' }), { status: 404 });
+        }
+        if (url === 'https://mock-aivaulthub.local/api/v1/orders') {
+          listLookupPoll++;
+          return new Response(JSON.stringify({
+            orders: [
+              {
+                id: 'aiv_ord_771',
+                external_order_id: seenRequests.find(r => r.method === 'POST')?.body?.external_order_id || 'none',
+                status: 'completed',
+                delivered_items: ['GEM-AIV-KEY-001', 'GEM-AIV-KEY-002'],
+              },
+            ],
+          }), { status: 200 });
+        }
+        if (url === 'https://mock-aivaulthub.local/api/v1/stats') {
+          return new Response(JSON.stringify({ total_orders: 19, revenue: 120.5 }), { status: 200 });
+        }
+        if (url === 'https://mock-aivaulthub.local/api/v1/orders/export') {
+          return new Response('id,service_id,status\naiv_ord_771,service_1,completed\n', { status: 200 });
+        }
+        return new Response('{}', { status: 404 });
+      });
+
+      // Step 2: Balance Check (GET /me)
+      const bal = await supplierService.checkSupplierBalanceViaDriver('aivaulthub');
+      assert.strictEqual(bal.ok, true);
+      assert.strictEqual(bal.balanceUsdt, '145.5000');
+      assert.strictEqual(bal.currency, 'USD');
+
+      // Step 3: Admin 8-Subsystem Diagnostics
+      const diag = await supplierService.runSupplierDriverDiagnostics('aivaulthub');
+      assert.strictEqual(diag.ok, true);
+      assert.strictEqual(diag.apiStatus, 'Healthy');
+      for (const reqSub of ['Authentication', 'Balance', 'Products', 'Quotes', 'Orders', 'Recovery', 'Stats', 'Sync']) {
+        const chk = diag.checks.find(c => c.name === reqSub);
+        assert.ok(chk, `Missing diagnostic subsystem: ${reqSub}`);
+        assert.strictEqual(chk!.status, 'PASS', `Expected PASS for ${reqSub}, got ${chk!.status}: ${chk!.detail}`);
+      }
+
+      // Step 4 & 5: Sync Products -> Mirror > 0 with service_id, pricing_tiers, bulk_discounts, cost, currency
+      const sync = await supplierService.syncSupplierViaDriver('aivaulthub');
+      assert.strictEqual(sync.ok, true);
+      assert.strictEqual(sync.totalCount, 2);
+      const mirGem = await db.queryRow<any>(
+        `SELECT * FROM supplier_catalog_mirror WHERE supplier_id = 'aivaulthub' AND supplier_product_id = 'service_1'`
+      );
+      const mirMuse = await db.queryRow<any>(
+        `SELECT * FROM supplier_catalog_mirror WHERE supplier_id = 'aivaulthub' AND supplier_product_id = 'service_muse_ai'`
+      );
+      assert.ok(mirGem, 'service_1 must be mirrored by service_id');
+      assert.ok(mirMuse, 'service_muse_ai must be mirrored by service_id');
+      assert.strictEqual(Number(mirGem.stock), 482);
+      assert.strictEqual(new Decimal(mirGem.cost_usdt).toFixed(2), '2.50');
+      assert.strictEqual(new Decimal(mirMuse.cost_usdt).toFixed(2), '4.25');
+      const rawGem = typeof mirGem.raw_payload === 'string' ? JSON.parse(mirGem.raw_payload) : mirGem.raw_payload;
+      assert.strictEqual(rawGem.service_id, 'service_1');
+      assert.strictEqual(rawGem.currency, 'USD');
+      assert.ok(Array.isArray(rawGem.pricing_tiers) && rawGem.pricing_tiers.length === 2);
+      assert.ok(Array.isArray(rawGem.bulk_discounts) && rawGem.bulk_discounts.length === 1);
+
+      // Step 6: Test Quote (GET /quote?service_id=service_1&quantity=2)
+      const q = await supplierService.quoteProductViaDriver('aivaulthub', 'service_1', 2);
+      assert.strictEqual(q.ok, true);
+      assert.strictEqual(q.source, 'LIVE_QUOTE_API');
+      assert.strictEqual(q.unitCostUsdt, '2.5000');
+      assert.strictEqual(q.totalCostUsdt, '5.0000');
+      assert.strictEqual(q.currency, 'USD');
+
+      // Step 7 & 8: Test Order (POST /order { service_id, quantity, external_order_id }) & Recovery (GET /orders & GET /order/{id})
+      await supplierEcosystemService.assignMappingSlot(
+        { masterProductId: prodId, slotRank: 1, supplierId: 'aivaulthub', supplierProductId: 'service_1' },
+        adminId
+      );
+      const ord = await orderService.checkout({ userId: custId, productId: prodId, quantity: 2 });
+      createdOrderIds.push(ord.orderId);
+      assert.strictEqual(ord.status, 'PENDING_INVITE');
+      assert.ok(!JSON.stringify(ord).toLowerCase().includes('aivaulthub'), 'Customer response must never leak supplier name');
+
+      const rec = await orderService.reconcileUncertainOrder(ord.orderId);
+      assert.strictEqual(rec.status, 'COMPLETED');
+      assert.deepStrictEqual(rec.deliveredItems, ['GEM-AIV-KEY-001', 'GEM-AIV-KEY-002']);
+
+      // Direct GET /order/{id} path check
+      const directLookup = await supplierService.lookupOrderReadOnly({
+        supplierId: 'aivaulthub',
+        supplierOrderRef: 'aiv_ord_771',
+      });
+      assert.strictEqual(directLookup.ok, true);
+      assert.strictEqual(directLookup.found, true);
+      assert.strictEqual(directLookup.lookupMethod, 'GET_ORDER_BY_REF');
+      assert.strictEqual(directLookup.status, 'completed');
+
+      // Step 9: Supplier Intelligence search for "Muse AI" returns AIVault Hub Cost, Stock, Supplier
+      const museIntel = await supplierEcosystemService.searchSupplierIntelligence({ query: 'Muse AI' });
+      const museAivOffer = museIntel.unmappedCatalogOffers.find(o => o.supplierId === 'aivaulthub');
+      assert.ok(museAivOffer, 'Muse AI must be searchable in Supplier Intelligence across AIVault Hub');
+      assert.strictEqual(museAivOffer!.supplierProductId, 'service_muse_ai');
+      assert.strictEqual(museAivOffer!.costUsdt, '4.2500');
+      assert.strictEqual(museAivOffer!.stock, 35);
+    } finally {
+      supplierService.resetTestState();
+      (config.safety as any).liveOrderingEnabled = prevLive;
+      await supplierService.setSupplierFlag('aivaulthub', 'is_enabled', false, adminId).catch(() => {});
+      await supplierService.setSupplierFlag('aivaulthub', 'routing_enabled', false, adminId).catch(() => {});
+      await supplierService.setSupplierFlag('aivaulthub', 'ordering_enabled', false, adminId).catch(() => {});
+      await supplierService.setSupplierFlag('aivaulthub', 'sync_enabled', false, adminId).catch(() => {});
+      if (createdOrderIds.length > 0) {
+        await db.query('DELETE FROM delivered_items WHERE local_order_id = ANY($1)', [createdOrderIds]).catch(() => {});
+        await db.query('DELETE FROM supplier_orders WHERE local_order_id = ANY($1)', [createdOrderIds]).catch(() => {});
+        await db.query('DELETE FROM local_orders WHERE id = ANY($1)', [createdOrderIds]).catch(() => {});
+      }
+      await db.query('DELETE FROM product_supplier_mappings WHERE master_product_id = $1', [prodId]).catch(() => {});
+      await db.query('DELETE FROM master_products WHERE id = $1', [prodId]).catch(() => {});
+      await db.query('DELETE FROM supplier_catalog_mirror WHERE supplier_id = $1', ['aivaulthub']).catch(() => {});
+      await db.query('DELETE FROM product_overrides WHERE product_id = $1', [prodId]).catch(() => {});
+      await db.query('DELETE FROM supplier_products WHERE id = $1', [prodId]).catch(() => {});
+      await redis.del('supplier_ctrl:aivaulthub').catch(() => {});
+      await redis.del('supplier_ctrl:list').catch(() => {});
+      await supplierEcosystemService.invalidateAvailabilityCache().catch(() => {});
+    }
+  });
+
+  await it('AIVault 2: Safe VenteBot Replacement Only After AIVault Hub Validation, Preserving All Historical Orders & Ledger', 'mock_integration', async () => {
+    const adminId = String(config.telegram.adminIds[0]);
+    const custId = '989902';
+    await ensureAuditUser(custId, '10.0000');
+
+    const histLocalOrdId = 'ord_hist_vb_keep_1';
+    const histSupOrdId = 'so_hist_vb_keep_1';
+    const histProdId = 'sp_hist_vb_keep_1';
+    try {
+      // Create historical VenteBot order & ledger reference before replacement
+      await db.query(
+        `INSERT INTO supplier_products (
+          id, supplier, supplier_product_id, original_name, original_description,
+          latest_cost, latest_stock, is_unlimited, is_available, supplier_type, raw_payload
+        ) VALUES ($1, 'ventebot', 'vb_hist_sku', 'Historical VenteBot Pass', 'Legacy', '1.0000', 0, FALSE, FALSE, 'account', '{}')
+        ON CONFLICT (id) DO NOTHING`,
+        [histProdId]
+      );
+      await db.query(
+        `INSERT INTO local_orders (
+          id, user_id, product_id, quantity, unit_price, total_price, supplier_cost, status, idempotency_key, created_at, updated_at
+        ) VALUES ($1, $2, $3, 1, '3.0000', '3.0000', '1.0000', 'COMPLETED', $4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+        [histLocalOrdId, custId, histProdId, 'idem_hist_vb_keep_1']
+      );
+      await db.query(
+        `INSERT INTO supplier_orders (
+          id, local_order_id, idempotency_key, supplier_order_ref, supplier_status, fulfilled_supplier_id, created_at, updated_at
+        ) VALUES ($1, $2, $3, 'vb_ref_hist_99', 'completed', 'ventebot', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+        [histSupOrdId, histLocalOrdId, 'idem_hist_vb_keep_1']
+      );
+      await walletService.executeMutation({
+        userId: custId,
+        amount: new Decimal('-3.0000'),
+        entryType: 'PURCHASE_DEBIT',
+        operationRef: `HIST_ORD_${histLocalOrdId}`,
+        idempotencyKey: `HIST_ORD_${histLocalOrdId}`,
+        reason: 'Historical VenteBot order debit',
+        source: 'CHECKOUT',
+        actor: custId,
+        metadata: { orderId: histLocalOrdId },
+      });
+
+      await supplierService.setSupplierFlag('ventebot', 'is_enabled', true, adminId);
+      await supplierService.setSupplierFlag('ventebot', 'routing_enabled', true, adminId);
+      await supplierService.setSupplierFlag('ventebot', 'ordering_enabled', true, adminId);
+
+      // Case A: AIVault validation fails (401) -> VenteBot MUST NOT be disabled
+      supplierService.setTestAIVaultHubConfig({
+        baseUrl: 'https://mock-aivaulthub-rep.local/api/v1',
+        apiKey: 'bad_key',
+      });
+      supplierService.setFetchOverride(async () => {
+        return new Response(JSON.stringify({ error: 'missing_api_key', message: 'Invalid API key' }), { status: 401 });
+      });
+      const failedReplace = await supplierService.validateAndReplaceVenteBotWithAIVaultHub(adminId);
+      assert.strictEqual(failedReplace.replaced, false);
+      assert.strictEqual(failedReplace.ventebotDisabled, false);
+      const vbStillOn = await supplierService.getSupplierControl('ventebot');
+      assert.strictEqual(vbStillOn.isEnabled, true, 'VenteBot must remain active until AIVault passes validation');
+
+      // Case B: AIVault validation passes with >0 mirrored products -> VenteBot safely disabled & replaced
+      supplierService.setTestAIVaultHubConfig({
+        baseUrl: 'https://mock-aivaulthub-rep.local/api/v1',
+        apiKey: 'sk_live_aivault_ok',
+      });
+      supplierService.setFetchOverride(async (url: string) => {
+        if (url.endsWith('/api/v1/me')) {
+          return new Response(JSON.stringify({ chat_id: 1, balance: 88.25, currency: 'USD' }), { status: 200 });
+        }
+        if (url.endsWith('/api/v1/products')) {
+          return new Response(JSON.stringify({
+            products: [{ service_id: 'svc_gpt', name: 'ChatGPT Plus', stock: 40, cost: 8.5, currency: 'USD' }],
+          }), { status: 200 });
+        }
+        if (url.includes('/api/v1/quote')) {
+          return new Response(JSON.stringify({ unit_price: 8.5, total_price: 8.5, currency: 'USD', stock: 40, in_stock: true }), { status: 200 });
+        }
+        if (url.endsWith('/api/v1/orders')) {
+          return new Response(JSON.stringify({ orders: [] }), { status: 200 });
+        }
+        if (url.endsWith('/api/v1/stats')) {
+          return new Response(JSON.stringify({ total_orders: 5 }), { status: 200 });
+        }
+        if (url.endsWith('/api/v1/orders/export')) {
+          return new Response('[]', { status: 200 });
+        }
+        return new Response('{}', { status: 404 });
+      });
+
+      const okReplace = await supplierService.validateAndReplaceVenteBotWithAIVaultHub(adminId);
+      assert.strictEqual(okReplace.replaced, true);
+      assert.strictEqual(okReplace.ventebotDisabled, true);
+      assert.strictEqual(okReplace.mirroredCount, 1);
+      assert.strictEqual(okReplace.balanceUsdt, '88.2500');
+      assert.strictEqual(okReplace.currency, 'USD');
+
+      const [vbAfter, aivAfter, histLocalAfter, histSupAfter, reconAfter] = await Promise.all([
+        supplierService.getSupplierControl('ventebot'),
+        supplierService.getSupplierControl('aivaulthub'),
+        db.queryRow<any>('SELECT * FROM local_orders WHERE id = $1', [histLocalOrdId]),
+        db.queryRow<any>('SELECT * FROM supplier_orders WHERE id = $1', [histSupOrdId]),
+        walletService.reconcile(custId),
+      ]);
+
+      assert.strictEqual(vbAfter.isEnabled, false);
+      assert.strictEqual(vbAfter.routingEnabled, false);
+      assert.strictEqual(vbAfter.orderingEnabled, false);
+      assert.strictEqual(aivAfter.isEnabled, true);
+      assert.strictEqual(aivAfter.routingEnabled, true);
+      assert.ok(histLocalAfter && histLocalAfter.status === 'COMPLETED', 'Historical local_order must be preserved');
+      assert.ok(histSupAfter && histSupAfter.fulfilled_supplier_id === 'ventebot', 'Historical supplier_order must remain intact');
+      assert.strictEqual(reconAfter.isBalanced, true, 'Historical wallet ledger reconciliation must stay valid');
+      assert.strictEqual(reconAfter.ledgerSum.toFixed(4), '7.0000');
+    } finally {
+      supplierService.resetTestState();
+      await supplierService.setSupplierFlag('aivaulthub', 'is_enabled', false, adminId).catch(() => {});
+      await supplierService.setSupplierFlag('aivaulthub', 'routing_enabled', false, adminId).catch(() => {});
+      await supplierService.setSupplierFlag('aivaulthub', 'ordering_enabled', false, adminId).catch(() => {});
+      await supplierService.setSupplierFlag('aivaulthub', 'sync_enabled', false, adminId).catch(() => {});
+      await supplierService.setSupplierFlag('ventebot', 'is_enabled', false, adminId).catch(() => {});
+      await supplierService.setSupplierFlag('ventebot', 'routing_enabled', false, adminId).catch(() => {});
+      await supplierService.setSupplierFlag('ventebot', 'ordering_enabled', false, adminId).catch(() => {});
+      await db.query('DELETE FROM supplier_orders WHERE id = $1', [histSupOrdId]).catch(() => {});
+      await db.query('DELETE FROM local_orders WHERE id = $1', [histLocalOrdId]).catch(() => {});
+      await db.query('DELETE FROM supplier_products WHERE id = $1', [histProdId]).catch(() => {});
+      await db.query('DELETE FROM supplier_catalog_mirror WHERE supplier_id = $1', ['aivaulthub']).catch(() => {});
+      await redis.del('supplier_ctrl:ventebot').catch(() => {});
+      await redis.del('supplier_ctrl:aivaulthub').catch(() => {});
+      await redis.del('supplier_ctrl:list').catch(() => {});
+      await supplierEcosystemService.invalidateAvailabilityCache().catch(() => {});
+    }
+  });
+
   // SUMMARY & STATS DYNAMIC COMPUTATION
   const total = testResults.length;
   const passed = testResults.filter(r => r.status === 'PASS').length;

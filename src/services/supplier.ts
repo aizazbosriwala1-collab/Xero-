@@ -34,10 +34,15 @@ export interface SupplierControlRecord {
 
 export interface SupplierRawProduct {
   id: string | number;
+  service_id?: string | number;
   name: string;
   description?: string;
   price_usdt?: number | string;
   your_cost?: number | string;
+  cost?: number | string;
+  currency?: string;
+  pricing_tiers?: unknown;
+  bulk_discounts?: unknown;
   stock?: number;
   stock_quantity?: number;
   is_unlimited?: boolean;
@@ -197,6 +202,7 @@ export class SupplierService {
       nystore: config.suppliers.nystore.baseUrl.replace(/\/+$/, ''),
       cupponshub: config.suppliers.cupponshub.baseUrl.replace(/\/+$/, ''),
       zfour: config.suppliers.zfour.baseUrl.replace(/\/+$/, ''),
+      aivaulthub: config.suppliers.aivaulthub.baseUrl.replace(/\/+$/, ''),
     };
     this.externalBaseUrlOverridden = {};
     this.externalApiKeys = {
@@ -204,6 +210,7 @@ export class SupplierService {
       nystore: config.suppliers.nystore.apiKey,
       cupponshub: config.suppliers.cupponshub.apiKey,
       zfour: config.suppliers.zfour.apiKey,
+      aivaulthub: config.suppliers.aivaulthub.apiKey,
     };
     this.externalApiKeyOverridden = {};
     this.externalWebhookSecrets = {
@@ -225,7 +232,7 @@ export class SupplierService {
   }
 
   public setTestExternalSupplierConfig(
-    supplierId: 'ventebot' | 'nystore' | 'cupponshub' | 'zfour',
+    supplierId: 'ventebot' | 'nystore' | 'cupponshub' | 'zfour' | 'aivaulthub',
     opts: { baseUrl?: string; apiKey?: string; webhookSecret?: string }
   ) {
     const id = supplierId.toLowerCase();
@@ -269,6 +276,10 @@ export class SupplierService {
     this.setTestExternalSupplierConfig('zfour', opts);
   }
 
+  public setTestAIVaultHubConfig(opts: { baseUrl?: string; apiKey?: string }) {
+    this.setTestExternalSupplierConfig('aivaulthub', opts);
+  }
+
   public getSupplierWebhookSecret(supplierId: string): string | undefined {
     const id = supplierId.toLowerCase();
     if (this.externalWebhookSecretOverridden[id]) {
@@ -279,24 +290,48 @@ export class SupplierService {
   }
 
   public async syncConfiguredSupplierEndpoints(): Promise<void> {
-    const externalIds: Array<'ventebot' | 'nystore' | 'cupponshub' | 'zfour'> = [
-      'ventebot',
-      'nystore',
-      'cupponshub',
-      'zfour',
+    const externalMeta: Array<{
+      id: 'ventebot' | 'nystore' | 'cupponshub' | 'zfour' | 'aivaulthub';
+      name: string;
+      priority: number;
+    }> = [
+      { id: 'aivaulthub', name: 'AIVault Hub', priority: 200 },
+      { id: 'nystore', name: 'NyStore', priority: 300 },
+      { id: 'cupponshub', name: "Cuppon'sHub", priority: 400 },
+      { id: 'zfour', name: 'ZFour', priority: 500 },
+      { id: 'ventebot', name: 'VenteBot', priority: 900 },
     ];
-    for (const id of externalIds) {
-      const cfg = config.suppliers[id];
-      if (!cfg || this.isPlaceholderUrl(cfg.baseUrl)) continue;
+    for (const meta of externalMeta) {
+      const cfg = config.suppliers[meta.id];
+      if (!cfg) continue;
       const resolvedUrl = cfg.baseUrl.replace(/\/+$/, '');
-      await db.query(
-        `UPDATE suppliers
-         SET base_url = $1, updated_at = CURRENT_TIMESTAMP
-         WHERE id = $2
-           AND (base_url IS NULL OR base_url = '' OR base_url LIKE '%.example%' OR base_url LIKE '%.invalid%')`,
-        [resolvedUrl, id]
-      ).catch(() => {});
-      await redis.del(`supplier_ctrl:${id}`).catch(() => {});
+      if (meta.id === 'aivaulthub') {
+        await db.query(
+          `INSERT INTO suppliers (
+            id, name, base_url, priority, driver_key, api_status, low_balance_threshold,
+            is_enabled, routing_enabled, ordering_enabled, sync_enabled,
+            created_at, updated_at
+          ) VALUES ($1, $2, $3, $4, $5, 'Offline', 20.0000, FALSE, FALSE, FALSE, FALSE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+          ON CONFLICT (id) DO UPDATE SET
+            base_url = CASE
+              WHEN suppliers.base_url IS NULL OR suppliers.base_url = '' OR suppliers.base_url LIKE '%.example%' OR suppliers.base_url LIKE '%.invalid%'
+              THEN EXCLUDED.base_url
+              ELSE suppliers.base_url
+            END,
+            driver_key = COALESCE(suppliers.driver_key, EXCLUDED.driver_key)`,
+          [meta.id, meta.name, resolvedUrl, meta.priority, meta.id]
+        ).catch(() => {});
+      }
+      if (!this.isPlaceholderUrl(cfg.baseUrl)) {
+        await db.query(
+          `UPDATE suppliers
+           SET base_url = $1, updated_at = CURRENT_TIMESTAMP
+           WHERE id = $2
+             AND (base_url IS NULL OR base_url = '' OR base_url LIKE '%.example%' OR base_url LIKE '%.invalid%')`,
+          [resolvedUrl, meta.id]
+        ).catch(() => {});
+      }
+      await redis.del(`supplier_ctrl:${meta.id}`).catch(() => {});
     }
     await redis.del('supplier_ctrl:list').catch(() => {});
   }
@@ -754,6 +789,106 @@ export class SupplierService {
       errorMessage: res.ok ? undefined : res.checks.filter(c => !c.ok).map(c => c.detail).join('; '),
     });
     return res;
+  }
+
+  /**
+   * Validates AIVault Hub across Diagnostics, Balance, and Catalog Mirror (> 0 products)
+   * before safely retiring/disabling VenteBot while keeping all historical orders & ledger data intact.
+   */
+  public async validateAndReplaceVenteBotWithAIVaultHub(adminId = 'SYSTEM'): Promise<{
+    replaced: boolean;
+    aivaulthubDiagnostics: DriverDiagnosticsResult;
+    balanceUsdt?: string;
+    currency?: string;
+    mirroredCount: number;
+    ventebotDisabled: boolean;
+    reason?: string;
+  }> {
+    await this.syncConfiguredSupplierEndpoints();
+    const diag = await this.runSupplierDriverDiagnostics('aivaulthub');
+    const bal = await this.checkSupplierBalanceViaDriver('aivaulthub');
+
+    if (!diag.ok || !bal.ok) {
+      return {
+        replaced: false,
+        aivaulthubDiagnostics: diag,
+        balanceUsdt: bal.balanceUsdt,
+        currency: bal.currency,
+        mirroredCount: 0,
+        ventebotDisabled: false,
+        reason: 'AIVault Hub failed validation diagnostics/balance; VenteBot kept unchanged.',
+      };
+    }
+
+    await db.query(
+      `UPDATE suppliers
+       SET is_enabled = TRUE, sync_enabled = TRUE, routing_enabled = TRUE, ordering_enabled = TRUE,
+           priority = 200, api_status = $1, updated_at = CURRENT_TIMESTAMP
+       WHERE id = 'aivaulthub'`,
+      [diag.apiStatus]
+    );
+    await Promise.all([
+      redis.del('supplier_ctrl:aivaulthub').catch(() => {}),
+      redis.del('supplier_ctrl:list').catch(() => {}),
+      supplierEcosystemService.invalidateAvailabilityCache().catch(() => {}),
+    ]);
+
+    const sync = await this.syncSupplierViaDriver('aivaulthub');
+    if (!sync.ok || sync.totalCount <= 0) {
+      return {
+        replaced: false,
+        aivaulthubDiagnostics: diag,
+        balanceUsdt: bal.balanceUsdt,
+        currency: bal.currency,
+        mirroredCount: sync.totalCount,
+        ventebotDisabled: false,
+        reason: sync.ok
+          ? 'AIVault Hub catalog returned 0 mirrored products; VenteBot kept unchanged.'
+          : `AIVault Hub sync failed (${sync.message}); VenteBot kept unchanged.`,
+      };
+    }
+
+    // Safely disable VenteBot without deleting historical records, orders, or ledger references
+    await db.query(
+      `UPDATE suppliers
+       SET is_enabled = FALSE, routing_enabled = FALSE, ordering_enabled = FALSE, sync_enabled = FALSE,
+           priority = 900, api_status = 'Offline',
+           last_error = 'Retired and replaced by AIVault Hub',
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = 'ventebot'`
+    );
+    await db.query(
+      `INSERT INTO admin_audit_logs (id, admin_id, action, target_entity, target_id, details)
+       VALUES ($1, $2, 'VENTEBOT_REPLACED_BY_AIVAULTHUB', 'suppliers', 'ventebot', $3)`,
+      [
+        `aud_rep_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+        adminId,
+        JSON.stringify({
+          retiredSupplier: 'ventebot',
+          replacementSupplier: 'aivaulthub',
+          mirroredCount: sync.totalCount,
+          balanceUsdt: bal.balanceUsdt,
+          currency: bal.currency,
+          historicalDataPreserved: true,
+        }),
+      ]
+    ).catch(() => {});
+
+    await Promise.all([
+      redis.del('supplier_ctrl:ventebot').catch(() => {}),
+      redis.del('supplier_ctrl:aivaulthub').catch(() => {}),
+      redis.del('supplier_ctrl:list').catch(() => {}),
+      supplierEcosystemService.invalidateAvailabilityCache().catch(() => {}),
+    ]);
+
+    return {
+      replaced: true,
+      aivaulthubDiagnostics: diag,
+      balanceUsdt: bal.balanceUsdt,
+      currency: bal.currency,
+      mirroredCount: sync.totalCount,
+      ventebotDisabled: true,
+    };
   }
 
   private async performFetch(url: string, init?: RequestInit): Promise<Response> {

@@ -117,10 +117,11 @@ export async function seedInitialData(): Promise<void> {
   `, ['aitoolshop', 'Main Supplier (AiToolShop)', config.supplier.baseUrl]);
 
   const futureCandidates = [
-    { id: 'ventebot', name: 'VenteBot', url: config.suppliers.ventebot.baseUrl, priority: 200, driverKey: 'ventebot' },
+    { id: 'aivaulthub', name: 'AIVault Hub', url: config.suppliers.aivaulthub.baseUrl, priority: 200, driverKey: 'aivaulthub' },
     { id: 'nystore', name: 'NyStore', url: config.suppliers.nystore.baseUrl, priority: 300, driverKey: 'nystore' },
     { id: 'cupponshub', name: "Cuppon'sHub", url: config.suppliers.cupponshub.baseUrl, priority: 400, driverKey: 'cupponshub' },
     { id: 'zfour', name: 'ZFour', url: config.suppliers.zfour.baseUrl, priority: 500, driverKey: 'zfour' },
+    { id: 'ventebot', name: 'VenteBot', url: config.suppliers.ventebot.baseUrl, priority: 900, driverKey: 'ventebot' },
   ];
 
   for (const sup of futureCandidates) {

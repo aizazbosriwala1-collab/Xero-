@@ -149,11 +149,18 @@ export class SupplierEcosystemService {
     const syncedRemoteIds: string[] = [];
 
     for (const raw of rawProducts) {
-      const remoteId = String(raw.id);
+      const remoteId = String(raw.service_id ?? raw.id);
       syncedRemoteIds.push(remoteId);
       const name = String(raw.name || 'Unnamed Product').trim();
       const desc = String(raw.description || '');
-      const costRaw = raw.your_cost !== undefined ? raw.your_cost : raw.price_usdt !== undefined ? raw.price_usdt : 0;
+      const costRaw =
+        raw.your_cost !== undefined
+          ? raw.your_cost
+          : raw.cost !== undefined
+            ? raw.cost
+            : raw.price_usdt !== undefined
+              ? raw.price_usdt
+              : 0;
       const costStr = new Decimal(costRaw || 0).toFixed(4);
       const stock = raw.stock !== undefined ? Number(raw.stock) : raw.stock_quantity !== undefined ? Number(raw.stock_quantity) : 0;
       const isUnlimited = Boolean(raw.is_unlimited || stock > 1000);
