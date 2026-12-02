@@ -202,46 +202,35 @@ apiRouter.get(['/docs', '/api-docs'], (_req: Request, res: Response) => {
 
   <main>
     <section id="intro">
-      <h1>⚡ MASTER XERO API V1 Platform Hub</h1>
-      <p>MASTER XERO is a unified, loss-proof commerce API that aggregates tier-1 digital suppliers into a single lightning-fast integration gateway. Developers integrate only MASTER XERO with zero direct supplier coupling required.</p>
-      
-      <div class="suppliers-grid">
-        <div class="supplier-pill">AiToolShop ✅</div>
-        <div class="supplier-pill">NyStore ✅</div>
-        <div class="supplier-pill">Cuppon'sHub ✅</div>
-        <div class="supplier-pill">ZFour ✅</div>
-        <div class="supplier-pill">AIVault Hub ✅</div>
-      </div>
+      <h1>MASTER XERO API V1</h1>
+      <p>MASTER XERO provides a unified API for digital products, subscriptions, pricing, orders, wallet management and fulfillment.</p>
+      <p>Generate an API key directly from the Telegram bot and use the endpoints below to integrate your website, application or platform.</p>
     </section>
 
     <section id="architecture">
-      <h2>Architecture & Integration Flow</h2>
-      <p>Your storefront or application communicates exclusively with MASTER XERO API. The core backend intelligently routes, executes, and fulfills orders across the redundant supplier network seamlessly.</p>
-      <pre>Website / Partner App
+      <h2>Website Integration Guide</h2>
+      <p>Connect any website or application to MASTER XERO. MASTER XERO automatically handles pricing, availability, fulfillment and delivery internally. No additional integrations are required.</p>
+      <pre>Website / Application
    ↓
 MASTER XERO API V1
    ↓
-MASTER XERO Core Backend
-   ↓
-Supplier Intelligence Router
-   ↓
-AiToolShop | NyStore | Cuppon'sHub | ZFour | AIVault Hub</pre>
-    </section>
-
-    <section id="auth">
-      <h2>Authentication</h2>
-      <p>All authenticated endpoints require your Partner API Key (generated securely inside the Telegram Bot via <code>🔑 Developer API</code>). Pass your key using either the header <code>X-API-Key</code> or HTTP Bearer authentication.</p>
-      <pre># Header Example
-X-API-Key: mx_live_9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c
-
-# Bearer Example
-Authorization: Bearer mx_live_9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c</pre>
+MASTER XERO Core Backend</pre>
     </section>
 
     <section id="baseurl">
       <h2>Base URL</h2>
-      <p>All API requests should be made against the primary Railway production gateway:</p>
+      <p>All API requests should be made against the primary production gateway:</p>
       <pre>https://masterxero-production.up.railway.app/api/v1</pre>
+    </section>
+
+    <section id="auth">
+      <h2>Authentication</h2>
+      <p>All authenticated endpoints require an API key generated from the Telegram bot. Pass your key using the <code>X-API-Key</code> header or HTTP Bearer authentication.</p>
+      <pre># Header Example
+X-API-Key: mx_live_xxxxx
+
+# Bearer Example
+Authorization: Bearer mx_live_xxxxx</pre>
     </section>
 
     <section id="endpoints">
