@@ -13,11 +13,11 @@ Error Reference: [`docs/MASTER_XERO_ERROR_CODES.md`](./MASTER_XERO_ERROR_CODES.m
 ## 1. Architecture & Security Model
 
 ```text
-Website / Partner App  --->  MASTER XERO API (/api/v1/*)  --->  Core Backend  --->  Supplier Router  --->  Suppliers
+Website / Partner App  --->  MASTER XERO API (/api/v1/*)
 ```
 
-- **Strict Decoupling**: Websites, partner integrations, and mobile clients communicate exclusively with `MASTER XERO API`. Suppliers (`AiToolShop`, `NyStore`, `Cuppon'sHub`, `ZFour`, `AIVault Hub`), supplier costs, supplier product IDs, and internal routing chains are never exposed.
-- **Single Source of Truth**: Telegram Bot, Official Website, and Partner APIs consume identical backend catalog, family grouping, loss-proof smart pricing, wallet ledger, and multi-supplier failover order services.
+- **Strict Decoupling**: Websites, partner integrations, and mobile clients communicate exclusively with `MASTER XERO API`. All upstream sourcing, routing, cost, and fulfillment logic is completely abstracted and never exposed.
+- **Single Source of Truth**: Telegram Bot, Official Website, and Partner APIs consume identical backend catalog, family grouping, loss-proof smart pricing, wallet ledger, and instant fulfillment services.
 - **CORS Support**: All `/api/v1/*` responses include:
   - `Access-Control-Allow-Origin: *`
   - `Access-Control-Allow-Methods: GET, POST, OPTIONS`
@@ -74,7 +74,7 @@ Returns API version, architecture overview, and endpoint directory.
   "ok": true,
   "api": "MASTER XERO API V1",
   "version": "1.0.0",
-  "architecture": "Website -> MASTER XERO API -> Backend Services -> Supplier Router -> Suppliers",
+  "architecture": "Website / Application -> MASTER XERO API V1",
   "endpoints": {
     "public": [
       "GET /api/v1/categories",

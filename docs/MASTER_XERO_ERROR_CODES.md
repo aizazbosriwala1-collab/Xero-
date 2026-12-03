@@ -151,14 +151,14 @@ If you pass `expectedUnitPrice: "2.50"` in `POST /api/v1/order` and the retail p
   }
   ```
 
-### 3.4 Multi-Supplier Failover Situations (Transparent to Caller)
+### 3.4 Fulfillment Failover & Async Delivery (Transparent to Caller)
 When `POST /api/v1/order` executes:
 1. Wallet funds are atomically moved to `locked_balance` (`LOCK`).
-2. The **Multi-Supplier Intelligence Router** attempts fulfillment with the primary supplier (`AiToolShop`, `NyStore`, `Cuppon'sHub`, `ZFour`, or `AIVault Hub`).
-3. **Automatic Failover**: If the primary supplier times out, is out of stock, or returns an upstream error, MASTER XERO automatically fails over to the next mapped backup supplier in real time—without exposing supplier errors or charging extra.
-4. **All Suppliers Fail (Total Upstream Outage)**:
+2. MASTER XERO fulfills the order internally with automatic backup routing.
+3. **Automatic Failover**: If an upstream fulfillment channel times out or is temporarily unavailable, MASTER XERO automatically retries via backup fulfillment capacity in real time—without exposing internal errors or charging extra.
+4. **Total Upstream Outage**:
    - MASTER XERO automatically executes an atomic wallet `UNLOCK` (restoring 100% of the locked USDT to `available` balance) and marks the order `FAILED`.
-   - The caller never loses funds on a failed supplier order.
-5. **Async / Pending Delivery (`PENDING` or `PROCESSING`)**:
-   - Some supplier products (e.g. email invites or manual-queue items on NyStore) initially return `status: "PROCESSING"` or `"PENDING"`.
-   - When NyStore dispatches its completion webhook (`/api/webhooks/nystore`) or background order recovery resolves the credentials, the order transitions to `COMPLETED` and `GET /api/v1/order/:id` returns the decrypted `deliveredItems`.
+   - The caller never loses funds on a failed order.
+5. **Async / Pending Delivery (`PENDING`, `PROCESSING`, or `PENDING_INVITE`)**:
+   - Some digital products (e.g., email invites or activation-queue items) initially return `status: "PROCESSING"`, `"PENDING"`, or `"PENDING_INVITE"`.
+   - Once background delivery completes, the order transitions to `COMPLETED` and `GET /api/v1/order/:id` returns the decrypted `deliveredItems`.

@@ -31,7 +31,7 @@ Welcome to the official **MASTER XERO Developer Portal** content repository. Thi
 **MASTER XERO API V1** (`/api/v1/*`) is the single gateway powering the MASTER XERO digital commerce ecosystem. Whether you are building the Official Website, a Reseller Partner Storefront, or a Mobile App, you interact with one unified REST API backed by:
 - **500+ Digital Products** organized into clean **Product Families** (`Muse AI`, `ChatGPT`, `Claude`, `Gemini`, `Canva`, `CapCut`, `Spotify`, `Netflix`, etc.) and **9 V3 Categories**.
 - **Loss-Proof Smart Pricing** in `USDT`.
-- **Multi-Supplier Intelligence & Automatic Failover** across 5 live suppliers (`AiToolShop`, `NyStore`, `Cuppon'sHub`, `ZFour`, `AIVault Hub`) with zero supplier metadata leakage.
+- **Automated Internal Fulfillment & Automatic Failover** with zero upstream metadata exposure.
 - **Atomic Double-Entry Wallet & AES-256-GCM Credential Vault**.
 
 ---
@@ -59,16 +59,16 @@ Fetch categories, request a live quote, and place an idempotent order in under 6
 
 ```bash
 # 1. Browse Categories (Public or Authenticated)
-curl -s https://api.masterxero.com/api/v1/categories
+curl -s https://masterxero-production.up.railway.app/api/v1/categories
 
 # 2. Search Product Families for "Muse"
-curl -s "https://api.masterxero.com/api/v1/search?q=muse"
+curl -s "https://masterxero-production.up.railway.app/api/v1/search?q=muse"
 
 # 3. Get Live Price & Stock Quote
-curl -s "https://api.masterxero.com/api/v1/quote?productId=sp_muse_1b&quantity=1"
+curl -s "https://masterxero-production.up.railway.app/api/v1/quote?productId=sp_muse_1b&quantity=1"
 
 # 4. Place Authenticated Order
-curl -s -X POST https://api.masterxero.com/api/v1/order \
+curl -s -X POST https://masterxero-production.up.railway.app/api/v1/order \
   -H "Content-Type: application/json" \
   -H "X-API-Key: mx_live_your_key_here" \
   -d '{
@@ -195,8 +195,8 @@ See [`docs/MASTER_XERO_ERROR_CODES.md`](../MASTER_XERO_ERROR_CODES.md) for the f
 
 ## 16. FAQ
 
-- **Q: Do I need accounts with AiToolShop, NyStore, Cuppon'sHub, ZFour, or AIVault Hub?**  
-  **A:** No. MASTER XERO handles all upstream supplier balances, routing, and automatic failover internally. You only fund your single MASTER XERO USDT wallet.
+- **Q: Do I need separate accounts with any upstream digital product providers?**  
+  **A:** No. MASTER XERO handles all sourcing, inventory routing, and automatic failover internally. You only fund your single MASTER XERO USDT wallet.
 - **Q: What happens if a supplier is out of stock or fails during checkout?**  
   **A:** MASTER XERO automatically fails over to backup suppliers. If all suppliers fail, your locked wallet funds are unlocked immediately (`0.00 USDT` charged).
 - **Q: Why did a product disappear from `/api/v1/products`?**  

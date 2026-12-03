@@ -558,7 +558,7 @@ export class PricingService {
       redis.del('cat:list:all').catch(() => {}),
       redis.set(this.catalogVersionKey, nextVer, 3600).catch(() => {}),
     ]);
-    void import('./catalogFamily.js')
+    await import('./catalogFamily.js')
       .then(m => {
         m.catalogFamilyService.invalidateMemorySnapshot();
       })
@@ -1763,6 +1763,116 @@ export class PricingService {
       await redis.set(catalogCacheKey, JSON.stringify(payload), 60).catch(() => {});
     }
     return payload;
+  }
+
+  /**
+   * Fetch 100% of active, non-hidden, non-frozen, available & in-stock catalog products
+   * without pagination limits (used by CatalogFamilyService index builder).
+   */
+  public async getAllActiveCatalogItems(): Promise<ProductCatalogItem[]> {
+    const ver = await this.getCatalogVersion();
+    const cacheKey = `catalog:all:v${ver}`;
+    try {
+      const cached = await redis.getHot(cacheKey, 4000);
+      if (cached) return JSON.parse(cached) as ProductCatalogItem[];
+    } catch {
+      // Cache miss
+    }
+
+    const whereClause = `WHERE (po.is_hidden IS NULL OR po.is_hidden = FALSE)
+      AND (po.is_frozen IS NULL OR po.is_frozen = FALSE)
+      AND (sp.is_unlimited = TRUE OR sp.latest_stock > 0)
+      AND sp.is_available = TRUE`;
+
+    const [rowsRes, blockedIds, globalSettings, supOverridesMap, prodSupMap] = await Promise.all([
+      db.query<any>(
+        `SELECT sp.id, sp.supplier, sp.supplier_product_id as "supplierProductId",
+                sp.original_name as "originalName",
+                sp.original_description as "originalDescription",
+                sp.latest_cost as "latestCost",
+                sp.latest_stock as "latestStock",
+                sp.is_unlimited as "isUnlimited",
+                sp.requires_email as "requiresEmail",
+                sp.supplier_type as "supplierType",
+                sp.duration, sp.warranty_summary as "warrantySummary",
+                sp.is_available as "isAvailable",
+                po.fixed_retail_price as "fixedRetailPrice",
+                po.fixed_markup as "fixedMarkup",
+                po.percent_markup as "percentMarkup",
+                po.pricing_mode as "pricingMode",
+                po.dynamic_adjustment as "dynamicAdjustment",
+                po.display_name_override as "displayNameOverride",
+                po.description_override as "descriptionOverride",
+                po.is_hidden as "isHidden",
+                po.is_frozen as "isFrozen",
+                po.frozen_reason as "frozenReason",
+                po.is_featured as "isFeatured",
+                pc.id as "catId", pc.slug as "catSlug", pc.name as "catName"
+         FROM supplier_products sp
+         LEFT JOIN product_overrides po ON sp.id = po.product_id
+         LEFT JOIN product_categories pc ON po.category_id = pc.id
+         ${whereClause}
+         ORDER BY po.is_featured DESC NULLS LAST, sp.original_name ASC`
+      ),
+      supplierEcosystemService.getDisabledExclusiveProductIds().catch(() => new Set<string>()),
+      this.getGlobalPricingSettings(),
+      this.getSupplierOverridesById(),
+      this.getProductEffectiveSupplierMap(),
+    ]);
+
+    const items: ProductCatalogItem[] = [];
+    for (const r of rowsRes.rows) {
+      if (blockedIds.has(r.id)) continue;
+      const effectiveSupplierId = prodSupMap[r.id] || r.supplier || 'aitoolshop';
+      const supOverride = supOverridesMap.get(effectiveSupplierId) || null;
+      const priceCalc = this.resolvePriceSync(
+        r.latestCost,
+        r.fixedRetailPrice,
+        r.fixedMarkup,
+        r.percentMarkup,
+        supOverride,
+        globalSettings,
+        effectiveSupplierId,
+        r.pricingMode,
+        r.dynamicAdjustment
+      );
+      const isFrozen = Boolean(r.isFrozen);
+      items.push({
+        id: r.id,
+        supplierProductId: r.supplierProductId,
+        name: r.displayNameOverride || r.originalName,
+        description: r.descriptionOverride || r.originalDescription || '',
+        category: {
+          id: r.catId || 'cat_ai-tools',
+          slug: r.catSlug || 'ai-tools',
+          name: r.catName || 'AI Tools',
+        },
+        supplierCost: priceCalc.supplierCost.toFixed(4),
+        sellingPrice: priceCalc.customerUnitPrice.toFixed(2),
+        markup: priceCalc.markup.toFixed(4),
+        pricingRule: priceCalc.ruleApplied,
+        pricingMode: priceCalc.pricingMode,
+        dynamicAdjustment: priceCalc.dynamicAdjustment ? priceCalc.dynamicAdjustment.toFixed(2) : null,
+        profitUsdt: priceCalc.profitUsdt.toFixed(2),
+        marginPercent: priceCalc.marginPercent.toFixed(1),
+        effectiveSupplierId,
+        stock: r.latestStock || 0,
+        isUnlimited: Boolean(r.isUnlimited),
+        requiresEmail: Boolean(r.requiresEmail),
+        supplierType: r.supplierType || 'account',
+        duration: r.duration || '1 Month',
+        warrantySummary: r.warrantySummary || 'Full duration warranty',
+        isAvailable: Boolean(r.isAvailable) && !isFrozen,
+        isFeatured: Boolean(r.isFeatured),
+        isHidden: Boolean(r.isHidden),
+        isFrozen,
+        frozenReason: r.frozenReason || null,
+        hasActiveSupplier: true,
+      });
+    }
+
+    await redis.set(cacheKey, JSON.stringify(items), 60).catch(() => {});
+    return items;
   }
 
   /**

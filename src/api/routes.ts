@@ -158,9 +158,6 @@ apiRouter.get(['/docs', '/api-docs'], (_req: Request, res: Response) => {
     
     .btn { display: inline-block; background: var(--accent); color: #090d16; padding: 10px 18px; border-radius: 8px; font-weight: 700; text-decoration: none; margin-right: 10px; margin-bottom: 10px; transition: background 0.2s; }
     .btn:hover { background: var(--accent-hover); }
-    
-    .suppliers-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin-bottom: 16px; }
-    .supplier-pill { background: var(--code-bg); border: 1px solid var(--border); padding: 10px; border-radius: 8px; text-align: center; font-weight: 600; font-size: 13px; color: #fff; }
 
     @media (max-width: 900px) {
       aside { display: none; }
@@ -260,11 +257,25 @@ print(res.json())</pre>
 
         <h4>Example JSON Response</h4>
         <pre>{
-  "success": true,
+  "ok": true,
   "categories": [
-    { "id": "ai", "name": "🧠 AI & Bots", "count": 140 },
-    { "id": "streaming", "name": "🎬 Streaming", "count": 85 }
-  ]
+    {
+      "id": "cat_ai-tools",
+      "slug": "ai-tools",
+      "name": "🧠 AI &amp; Bots",
+      "familyCount": 18,
+      "planCount": 64
+    },
+    {
+      "id": "cat_streaming",
+      "slug": "streaming",
+      "name": "🎬 Streaming",
+      "familyCount": 9,
+      "planCount": 27
+    }
+  ],
+  "totalFamilies": 45,
+  "totalPlans": 180
 }</pre>
       </div>
 
@@ -291,17 +302,48 @@ res = requests.get(
 )
 data = res.json()</pre>
 
+        <h4>Query Parameters</h4>
+        <p>Optional: <code>categoryId</code> (e.g. <code>cat_ai-tools</code>), <code>family</code> (e.g. <code>muse_ai</code>), <code>featured=true</code>, <code>flat=true</code>, <code>page=1</code>, <code>pageSize=20</code> (max 100).</p>
+
         <h4>Example JSON Response</h4>
         <pre>{
-  "success": true,
+  "ok": true,
+  "page": 1,
+  "pageSize": 20,
+  "totalFamilies": 1,
+  "totalPages": 1,
   "families": [
     {
-      "familyId": "muse_ai",
-      "name": "Muse AI",
-      "plansCount": 5,
+      "familyKey": "muse_ai",
+      "familyName": "Muse AI",
+      "iconEmoji": "🧠",
+      "categoryId": "cat_ai-tools",
+      "categorySlug": "ai-tools",
+      "categoryName": "🧠 AI &amp; Bots",
+      "planCount": 2,
+      "minPrice": "2.50",
+      "maxPrice": "9.90",
+      "inStockCount": 2,
+      "isFeatured": true,
       "plans": [
-        { "id": "sp_muse_1b", "name": "🥉 1 Billion Tokens", "price": 0.25 },
-        { "id": "sp_muse_5b", "name": "🥇 5 Billion Tokens", "price": 1.10 }
+        {
+          "id": "sp_muse_1b",
+          "name": "Muse AI 1B",
+          "planLabel": "1 Billion Tokens",
+          "tierBadge": "🥉",
+          "description": "Muse AI 1 Billion Tokens — Instant delivery",
+          "categoryId": "cat_ai-tools",
+          "categoryName": "🧠 AI &amp; Bots",
+          "sellingPrice": "2.50",
+          "stock": 25,
+          "isUnlimited": false,
+          "requiresEmail": false,
+          "duration": "1 Month",
+          "warrantySummary": "Full duration replacement warranty",
+          "isFeatured": true,
+          "isAvailable": true,
+          "sortWeight": 200
+        }
       ]
     }
   ]
@@ -333,14 +375,34 @@ data = res.json()</pre>
 
         <h4>Example JSON Response</h4>
         <pre>{
-  "success": true,
+  "ok": true,
   "product": {
     "id": "sp_muse_5b",
-    "name": "Muse AI - 5 Billion Tokens",
-    "category": "ai",
-    "priceUsdt": 1.10,
-    "inStock": true,
-    "stockCount": 42
+    "name": "Muse AI 5B",
+    "planLabel": "5 Billion Tokens",
+    "tierBadge": "🥇",
+    "description": "Muse AI 5 Billion Tokens — Instant delivery",
+    "categoryId": "cat_ai-tools",
+    "categoryName": "🧠 AI &amp; Bots",
+    "sellingPrice": "9.90",
+    "currency": "USDT",
+    "stock": 42,
+    "isUnlimited": false,
+    "requiresEmail": false,
+    "duration": "1 Month",
+    "warrantySummary": "Full duration replacement warranty",
+    "isFeatured": true,
+    "isAvailable": true,
+    "familyKey": "muse_ai",
+    "familyName": "Muse AI"
+  },
+  "family": {
+    "familyKey": "muse_ai",
+    "familyName": "Muse AI",
+    "planCount": 2,
+    "minPrice": "2.50",
+    "maxPrice": "9.90",
+    "plans": []
   }
 }</pre>
       </div>
@@ -371,10 +433,36 @@ data = res.json()</pre>
 
         <h4>Example JSON Response</h4>
         <pre>{
-  "success": true,
+  "ok": true,
   "query": "muse",
-  "results": [
-    { "id": "sp_muse_5b", "name": "Muse AI - 5 Billion Tokens", "priceUsdt": 1.10 }
+  "page": 1,
+  "pageSize": 12,
+  "total": 1,
+  "totalPages": 1,
+  "families": [
+    {
+      "familyKey": "muse_ai",
+      "familyName": "Muse AI",
+      "iconEmoji": "🧠",
+      "categoryId": "cat_ai-tools",
+      "categorySlug": "ai-tools",
+      "categoryName": "🧠 AI &amp; Bots",
+      "planCount": 2,
+      "minPrice": "2.50",
+      "maxPrice": "9.90",
+      "inStockCount": 2,
+      "isFeatured": true,
+      "plans": [
+        {
+          "id": "sp_muse_5b",
+          "name": "Muse AI 5B",
+          "planLabel": "5 Billion Tokens",
+          "sellingPrice": "9.90",
+          "stock": 42,
+          "isAvailable": true
+        }
+      ]
+    }
   ]
 }</pre>
       </div>
@@ -405,19 +493,30 @@ data = res.json()</pre>
 
         <h4>Example JSON Response</h4>
         <pre>{
-  "success": true,
-  "productId": "sp_muse_5b",
-  "quantity": 2,
-  "unitPriceUsdt": 1.10,
-  "totalPriceUsdt": 2.20,
-  "inStock": true
+  "ok": true,
+  "quote": {
+    "productId": "sp_muse_5b",
+    "name": "Muse AI 5B",
+    "planLabel": "5 Billion Tokens",
+    "categoryId": "cat_ai-tools",
+    "categoryName": "🧠 AI &amp; Bots",
+    "unitPrice": "9.90",
+    "quantity": 2,
+    "totalPrice": "19.80",
+    "currency": "USDT",
+    "inStock": true,
+    "stock": 42,
+    "isUnlimited": false,
+    "requiresEmail": false,
+    "duration": "1 Month"
+  }
 }</pre>
       </div>
 
       <!-- 6. Order -->
       <div class="card" id="post-order">
         <h3><span class="badge post">POST</span> /api/v1/order</h3>
-        <p>Execute an idempotent, instant order. Automatically deducts wallet balance, routes to supplier, and returns fulfillment credentials.</p>
+        <p>Execute an idempotent, instant order. Automatically deducts wallet balance and returns fulfillment credentials. Optional fields: <code>customerEmail</code>, <code>expectedUnitPrice</code>, and <code>userId</code> (Master key only).</p>
         
         <h4>cURL Example</h4>
         <pre>curl -X POST "https://masterxero-production.up.railway.app/api/v1/order" \\
@@ -455,11 +554,13 @@ data = res.json()</pre>
 
         <h4>Example JSON Response</h4>
         <pre>{
-  "success": true,
-  "orderId": "mx_ord_778899",
-  "status": "COMPLETED",
-  "totalPaidUsdt": 1.10,
-  "credentials": "email:password@access.token"
+  "ok": true,
+  "order": {
+    "orderId": "ord_1764648000_ab12c",
+    "status": "COMPLETED",
+    "deliveredItems": ["MUSE-TOKEN-KEY-001"],
+    "message": "Order fulfilled and delivered."
+  }
 }</pre>
       </div>
 
@@ -488,13 +589,19 @@ data = res.json()</pre>
 
         <h4>Example JSON Response</h4>
         <pre>{
-  "success": true,
+  "ok": true,
   "order": {
-    "id": "mx_ord_778899",
+    "id": "ord_1764648000_ab12c",
+    "userId": "911252228",
     "productId": "sp_muse_5b",
+    "productName": "Muse AI 5B",
+    "quantity": 1,
+    "unitPrice": "9.90",
+    "totalPrice": "9.90",
+    "currency": "USDT",
     "status": "COMPLETED",
-    "credentials": "email:password@access.token",
-    "createdAt": "2026-12-02T04:00:00Z"
+    "deliveredItems": ["MUSE-TOKEN-KEY-001"],
+    "createdAt": "2026-12-02T04:00:00.000Z"
   }
 }</pre>
       </div>
@@ -524,10 +631,20 @@ data = res.json()</pre>
 
         <h4>Example JSON Response</h4>
         <pre>{
-  "success": true,
-  "count": 12,
+  "ok": true,
   "orders": [
-    { "id": "mx_ord_778899", "productId": "sp_muse_5b", "status": "COMPLETED", "totalPaidUsdt": 1.10 }
+    {
+      "id": "ord_1764648000_ab12c",
+      "productId": "sp_muse_5b",
+      "productName": "Muse AI 5B",
+      "quantity": 1,
+      "unitPrice": "9.90",
+      "totalPrice": "9.90",
+      "currency": "USDT",
+      "status": "COMPLETED",
+      "deliveredItems": ["MUSE-TOKEN-KEY-001"],
+      "createdAt": "2026-12-02T04:00:00.000Z"
+    }
   ]
 }</pre>
       </div>
@@ -557,18 +674,31 @@ data = res.json()</pre>
 
         <h4>Example JSON Response</h4>
         <pre>{
-  "success": true,
-  "currency": "USDT",
-  "balance": 45.50,
-  "locked": 0.00,
-  "available": 45.50
+  "ok": true,
+  "wallet": {
+    "userId": "911252228",
+    "currency": "USDT",
+    "balance": "45.50",
+    "locked": "0.00",
+    "available": "45.50"
+  },
+  "history": [
+    {
+      "id": "led_1764648000_1",
+      "entryType": "DEBIT",
+      "amount": "9.9000",
+      "balanceAfter": "45.5000",
+      "reason": "Purchase order ord_1764648000_ab12c",
+      "createdAt": "2026-12-02T04:00:00.000Z"
+    }
+  ]
 }</pre>
       </div>
 
       <!-- 10. Stats -->
       <div class="card" id="get-stats">
         <h3><span class="badge get">GET</span> /api/v1/stats</h3>
-        <p>Retrieve store catalog totals, mirrored product counts, and your API usage telemetry.</p>
+        <p>Retrieve store catalog totals, account summary, and your API usage telemetry.</p>
         
         <h4>cURL Example</h4>
         <pre>curl -X GET "https://masterxero-production.up.railway.app/api/v1/stats" \\
@@ -590,15 +720,30 @@ data = res.json()</pre>
 
         <h4>Example JSON Response</h4>
         <pre>{
-  "success": true,
-  "catalogProducts": 512,
-  "categoriesCount": 9,
-  "apiUsage": {
+  "ok": true,
+  "store": {
+    "categoriesCount": 9,
+    "familiesCount": 45,
+    "plansCount": 180
+  },
+  "account": {
+    "userId": "911252228",
+    "walletBalanceUsdt": "45.50",
+    "walletAvailableUsdt": "45.50",
+    "ordersCount": 12
+  },
+  "partner": {
+    "partnerId": "mxp_mx5oglhr_j1o6",
+    "partnerName": "Official Partner Store",
+    "keyPrefix": "mx_live_aff7c8...5f86",
+    "isActive": true,
+    "rateLimitPerMin": 120,
     "requestsToday": 42,
     "totalRequests": 310,
     "ordersToday": 3,
     "totalOrders": 19,
-    "revenueTodayUsdt": 3.30
+    "revenueTodayUsdt": "29.70",
+    "totalRevenueUsdt": "188.10"
   }
 }</pre>
       </div>
@@ -606,50 +751,50 @@ data = res.json()</pre>
 
     <section id="errors">
       <h2>Error Codes</h2>
-      <p>MASTER XERO API uses standard HTTP response codes and descriptive JSON error bodies.</p>
+      <p>MASTER XERO API uses standard HTTP response codes and returns <code>{ "ok": false, "error": "..." }</code> on error.</p>
       <table>
         <thead>
           <tr>
-            <th>Code</th>
-            <th>Error Name</th>
+            <th>HTTP Code</th>
+            <th>Condition</th>
             <th>Description</th>
           </tr>
         </thead>
         <tbody>
           <tr>
             <td><code>400</code></td>
-            <td><code>BAD_REQUEST</code></td>
-            <td>Missing required parameters (e.g., <code>productId</code> or <code>idempotencyKey</code>).</td>
+            <td>Validation / Business Rule</td>
+            <td>Missing parameters, invalid email/quantity, price changed, out of stock, or insufficient USDT wallet balance.</td>
           </tr>
           <tr>
             <td><code>401</code></td>
-            <td><code>UNAUTHORIZED</code></td>
-            <td>Missing or invalid <code>X-API-Key</code> / Bearer token.</td>
+            <td>Unauthorized</td>
+            <td>Missing, invalid, or revoked <code>X-API-Key</code> / Bearer token.</td>
           </tr>
           <tr>
             <td><code>403</code></td>
-            <td><code>FORBIDDEN</code></td>
-            <td>API key is revoked or suspended by admin.</td>
+            <td>Forbidden</td>
+            <td>Attempted to inspect an order belonging to another account.</td>
           </tr>
           <tr>
             <td><code>404</code></td>
-            <td><code>NOT_FOUND</code></td>
-            <td>Product, category, or order ID not found.</td>
-          </tr>
-          <tr>
-            <td><code>402</code></td>
-            <td><code>INSUFFICIENT_FUNDS</code></td>
-            <td>Wallet balance is too low to complete order. Please top up USDT.</td>
+            <td>Not Found</td>
+            <td>Product, family, or order ID not found or currently unavailable.</td>
           </tr>
           <tr>
             <td><code>429</code></td>
-            <td><code>RATE_LIMIT_EXCEEDED</code></td>
-            <td>Too many requests. Rate limit is 120 req/min per key.</td>
+            <td>Rate Limit Exceeded</td>
+            <td>Too many requests in the current 60-second window (default 120 req/min).</td>
           </tr>
           <tr>
             <td><code>500</code></td>
-            <td><code>INTERNAL_SERVER_ERROR</code></td>
-            <td>Unexpected server error. Supplier failover triggered automatically.</td>
+            <td>Internal Server Error</td>
+            <td>Unexpected server error. Please retry with the same <code>idempotencyKey</code>.</td>
+          </tr>
+          <tr>
+            <td><code>503</code></td>
+            <td>Service Unavailable</td>
+            <td>Authentication or database readiness is not yet configured.</td>
           </tr>
         </tbody>
       </table>

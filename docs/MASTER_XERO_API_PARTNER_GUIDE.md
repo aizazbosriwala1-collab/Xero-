@@ -9,7 +9,7 @@ Error Reference: [`docs/MASTER_XERO_ERROR_CODES.md`](./MASTER_XERO_ERROR_CODES.m
 
 Verified partners and resellers integrate directly with the MASTER XERO catalog and instant delivery engine using a dedicated **MASTER XERO Partner API Key** (`mx_live_xxxxx`).
 
-All partner requests route through the MASTER XERO Core Backend and Multi-Supplier Failover Router (`AiToolShop`, `NyStore`, `Cuppon'sHub`, `ZFour`, `AIVault Hub`) with:
+All partner requests execute through the MASTER XERO fulfillment engine with:
 - A dedicated bound USDT wallet (`api_clients.user_id`)
 - Unified retail catalog & real-time Loss-Proof Smart Pricing
 - Idempotent order placement and AES-256-GCM encrypted credential storage

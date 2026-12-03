@@ -215,7 +215,7 @@ apiV1Router.get('/', (_req: Request, res: Response) => {
     ok: true,
     api: 'MASTER XERO API V1',
     version: '1.0.0',
-    architecture: 'Website -> MASTER XERO API -> Backend Services -> Supplier Router -> Suppliers',
+    architecture: 'Website / Application -> MASTER XERO API V1',
     endpoints: {
       public: [
         'GET /api/v1/categories',
@@ -389,7 +389,11 @@ apiV1Router.get('/search', async (req: Request, res: Response) => {
         ? req.query.q.trim()
         : typeof req.query.query === 'string'
           ? req.query.query.trim()
-          : '';
+          : typeof req.query.keyword === 'string'
+            ? req.query.keyword.trim()
+            : typeof req.query.search === 'string'
+              ? req.query.search.trim()
+              : '';
     if (query.length > 120) {
       res.status(400).json({ ok: false, error: 'Search query must be 120 characters or fewer.' });
       return;

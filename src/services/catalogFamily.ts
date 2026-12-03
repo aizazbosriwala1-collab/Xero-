@@ -72,31 +72,31 @@ interface KnownBrandRule {
 }
 
 const KNOWN_BRAND_RULES: KnownBrandRule[] = [
-  { pattern: /\bmuse\s*(?:ai)?\b/i, name: 'Muse AI', emoji: '🧠', defaultCategoryId: 'cat_ai-tools' },
-  { pattern: /\bchat\s*gpt|openai\b/i, name: 'ChatGPT', emoji: '🤖', defaultCategoryId: 'cat_ai-tools' },
+  { pattern: /\bmuse(?:[\s._-]*ai)?\b/i, name: 'Muse AI', emoji: '🧠', defaultCategoryId: 'cat_ai-tools' },
+  { pattern: /\bchat[\s._-]*gpt|openai\b/i, name: 'ChatGPT', emoji: '🤖', defaultCategoryId: 'cat_ai-tools' },
   { pattern: /\bclaude\b/i, name: 'Claude', emoji: '🧠', defaultCategoryId: 'cat_ai-tools' },
   { pattern: /\bgemini\b/i, name: 'Gemini', emoji: '✨', defaultCategoryId: 'cat_ai-tools' },
-  { pattern: /\beleven\s*labs\b/i, name: 'ElevenLabs', emoji: '🎙️', defaultCategoryId: 'cat_ai-tools' },
+  { pattern: /\beleven[\s._-]*labs\b/i, name: 'ElevenLabs', emoji: '🎙️', defaultCategoryId: 'cat_ai-tools' },
   { pattern: /\bmidjourney\b/i, name: 'Midjourney', emoji: '🎨', defaultCategoryId: 'cat_ai-tools' },
   { pattern: /\bperplexity\b/i, name: 'Perplexity', emoji: '🔎', defaultCategoryId: 'cat_ai-tools' },
   { pattern: /\bcursor\b/i, name: 'Cursor', emoji: '💻', defaultCategoryId: 'cat_ai-tools' },
   { pattern: /\bgrok\b/i, name: 'Grok', emoji: '⚡', defaultCategoryId: 'cat_ai-tools' },
   { pattern: /\bcanva\b/i, name: 'Canva', emoji: '🎨', defaultCategoryId: 'cat_design' },
-  { pattern: /\bcapcut\b/i, name: 'CapCut', emoji: '🎬', defaultCategoryId: 'cat_design' },
+  { pattern: /\bcap[\s._-]*cut\b/i, name: 'CapCut', emoji: '🎬', defaultCategoryId: 'cat_design' },
   { pattern: /\badobe\b/i, name: 'Adobe Creative Cloud', emoji: '🎨', defaultCategoryId: 'cat_design' },
   { pattern: /\bfigma\b/i, name: 'Figma', emoji: '🎨', defaultCategoryId: 'cat_design' },
   { pattern: /\benvato\b/i, name: 'Envato Elements', emoji: '🎨', defaultCategoryId: 'cat_design' },
   { pattern: /\bfreepik\b/i, name: 'Freepik', emoji: '🎨', defaultCategoryId: 'cat_design' },
   { pattern: /\bspotify\b/i, name: 'Spotify', emoji: '🎧', defaultCategoryId: 'cat_streaming' },
   { pattern: /\bnetflix\b/i, name: 'Netflix', emoji: '🎬', defaultCategoryId: 'cat_streaming' },
-  { pattern: /\bprime\s*video|amazon\s*prime\b/i, name: 'Prime Video', emoji: '🎬', defaultCategoryId: 'cat_streaming' },
+  { pattern: /\bprime[\s._-]*video|amazon[\s._-]*prime\b/i, name: 'Prime Video', emoji: '🎬', defaultCategoryId: 'cat_streaming' },
   { pattern: /\byoutube\b/i, name: 'YouTube Premium', emoji: '▶️', defaultCategoryId: 'cat_streaming' },
   { pattern: /\bdisney\b/i, name: 'Disney+', emoji: '🎬', defaultCategoryId: 'cat_streaming' },
   { pattern: /\bcrunchyroll\b/i, name: 'Crunchyroll', emoji: '🎬', defaultCategoryId: 'cat_streaming' },
-  { pattern: /\bnord\s*vpn\b/i, name: 'NordVPN', emoji: '🛡️', defaultCategoryId: 'cat_vpn-security' },
-  { pattern: /\bexpress\s*vpn\b/i, name: 'ExpressVPN', emoji: '🛡️', defaultCategoryId: 'cat_vpn-security' },
+  { pattern: /\bnord[\s._-]*vpn\b/i, name: 'NordVPN', emoji: '🛡️', defaultCategoryId: 'cat_vpn-security' },
+  { pattern: /\bexpress[\s._-]*vpn\b/i, name: 'ExpressVPN', emoji: '🛡️', defaultCategoryId: 'cat_vpn-security' },
   { pattern: /\bsurfshark\b/i, name: 'Surfshark VPN', emoji: '🛡️', defaultCategoryId: 'cat_vpn-security' },
-  { pattern: /\bproton\s*vpn\b/i, name: 'Proton VPN', emoji: '🛡️', defaultCategoryId: 'cat_vpn-security' },
+  { pattern: /\bproton[\s._-]*vpn\b/i, name: 'Proton VPN', emoji: '🛡️', defaultCategoryId: 'cat_vpn-security' },
   { pattern: /\bnotion\b/i, name: 'Notion', emoji: '💼', defaultCategoryId: 'cat_productivity' },
   { pattern: /\bgrammarly\b/i, name: 'Grammarly', emoji: '💼', defaultCategoryId: 'cat_productivity' },
   { pattern: /\blinkedin\b/i, name: 'LinkedIn Premium', emoji: '💼', defaultCategoryId: 'cat_productivity' },
@@ -376,8 +376,8 @@ export class CatalogFamilyService {
       // Cache miss
     }
 
-    const [catalogRes, visibleCategories, overrideRows] = await Promise.all([
-      pricingService.getCatalog({ page: 1, pageSize: 1000, includeHidden: false }),
+    const [catalogItems, visibleCategories, overrideRows] = await Promise.all([
+      pricingService.getAllActiveCatalogItems(),
       pricingService.getCategories(true),
       db.query<any>(
         `SELECT po.product_id as "productId",
@@ -409,7 +409,7 @@ export class CatalogFamilyService {
 
     const buckets = new Map<string, TempBucket>();
 
-    for (const item of catalogRes.items) {
+    for (const item of catalogItems) {
       const ov = overrideMap.get(item.id);
       const fam = this.deriveFamilyIdentity(item, ov);
 
@@ -534,7 +534,7 @@ export class CatalogFamilyService {
       categoryFamilyCounts,
       categoryPlanCounts,
       totalFamilies: families.length,
-      totalPlans: catalogRes.items.length,
+      totalPlans: catalogItems.length,
     };
 
     this.memSnapshot = { ver, expiresAt: now + 15_000, data: snapshot };
@@ -573,7 +573,10 @@ export class CatalogFamilyService {
 
     let filtered = idx.families;
     if (params.categoryId && params.categoryId !== 'all') {
-      filtered = filtered.filter(f => f.categoryId === params.categoryId);
+      const catFilter = params.categoryId.trim().toLowerCase();
+      filtered = filtered.filter(
+        f => f.categoryId.toLowerCase() === catFilter || f.categorySlug.toLowerCase() === catFilter
+      );
     }
     if (params.featuredOnly) {
       filtered = filtered.filter(f => f.isFeatured);
@@ -599,7 +602,7 @@ export class CatalogFamilyService {
 
   /**
    * Ultra-fast Universal Family Search (Phase 3):
-   * Matches across family name, plans, category, and keywords; returns Product Families first.
+   * Matches across family name, plans, category, and compact normalized aliases; returns Product Families first.
    */
   public async searchFamilies(
     query: string,
@@ -614,18 +617,29 @@ export class CatalogFamilyService {
       return { ...base, query: '' };
     }
 
-    const tokens = cleanQuery.toLowerCase().split(/\s+/).filter(Boolean);
+    const qLower = cleanQuery.toLowerCase();
+    const tokens = qLower.split(/[\s\-_./]+/).filter(Boolean);
+    const compactQuery = qLower.replace(/[^a-z0-9]+/g, '');
+    const catFilter = categoryId && categoryId !== 'all' ? categoryId.trim().toLowerCase() : undefined;
     const scored: Array<{ fam: ProductFamilyDTO; score: number }> = [];
 
     for (const fam of idx.families) {
-      if (categoryId && categoryId !== 'all' && fam.categoryId !== categoryId) continue;
-      if (!tokens.every(tok => fam.searchText.includes(tok))) continue;
+      if (catFilter && fam.categoryId.toLowerCase() !== catFilter && fam.categorySlug.toLowerCase() !== catFilter) {
+        continue;
+      }
+      const tokenMatch = tokens.length > 0 && tokens.every(tok => fam.searchText.includes(tok));
+      const compactMatch =
+        !tokenMatch &&
+        compactQuery.length >= 2 &&
+        fam.searchText.replace(/[^a-z0-9]+/g, '').includes(compactQuery);
+      if (!tokenMatch && !compactMatch) continue;
 
       const nameLower = fam.familyName.toLowerCase();
+      const nameCompact = nameLower.replace(/[^a-z0-9]+/g, '');
       let score = 0;
-      if (nameLower === cleanQuery.toLowerCase()) score += 100;
-      else if (nameLower.startsWith(cleanQuery.toLowerCase())) score += 60;
-      else if (tokens.every(tok => nameLower.includes(tok))) score += 40;
+      if (nameLower === qLower || (compactQuery.length >= 2 && nameCompact === compactQuery)) score += 100;
+      else if (nameLower.startsWith(qLower) || (compactQuery.length >= 2 && nameCompact.startsWith(compactQuery))) score += 60;
+      else if ((tokens.length > 0 && tokens.every(tok => nameLower.includes(tok))) || (compactQuery.length >= 2 && nameCompact.includes(compactQuery))) score += 40;
       else score += 10;
       if (fam.isFeatured) score += 5;
 

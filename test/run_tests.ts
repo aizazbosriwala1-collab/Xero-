@@ -11737,6 +11737,227 @@ export async function runComprehensiveTests() {
     }
   });
 
+  await it('Forensic Audit: 550+ Product Catalog Indexing (No 250-Cap), Muse Search, Multi-Brand Queries, /docs Contract Parity & Zero Supplier Leakage', 'mock_integration', async () => {
+    const { partnerApiService } = await import('../src/services/partnerApi.js');
+    const app = express();
+    app.use(express.json());
+    app.use(apiRouter);
+
+    const server = http.createServer(app);
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()));
+    const addr = server.address() as { port: number };
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    const seededIds: string[] = [];
+    const targetBrands: Array<{ id: string; name: string; cat: string; desc: string }> = [
+      { id: 'for_muse_1b', name: 'Muse AI 1B', cat: 'cat_ai-tools', desc: 'Muse AI 1 Billion Tokens' },
+      { id: 'for_muse_5b', name: 'Muse AI 5B', cat: 'cat_ai-tools', desc: 'Muse AI 5 Billion Tokens' },
+      { id: 'for_chatgpt_plus', name: 'ChatGPT Plus 1 Month', cat: 'cat_ai-tools', desc: 'OpenAI ChatGPT Plus' },
+      { id: 'for_gemini_adv', name: 'Gemini Advanced 1 Month', cat: 'cat_ai-tools', desc: 'Google Gemini Advanced' },
+      { id: 'for_claude_pro', name: 'Claude Pro 1 Month', cat: 'cat_ai-tools', desc: 'Anthropic Claude Pro' },
+      { id: 'for_canva_pro', name: 'Canva Pro 1 Year', cat: 'cat_design', desc: 'Canva Pro Team Access' },
+      { id: 'for_capcut_pro', name: 'CapCut Pro 1 Month', cat: 'cat_design', desc: 'CapCut Pro Video Editor' },
+      { id: 'for_netflix_uhd', name: 'Netflix 4K UHD 1 Month', cat: 'cat_streaming', desc: 'Netflix Private Screen' },
+      { id: 'for_prime_video', name: 'Prime Video 6 Months', cat: 'cat_streaming', desc: 'Amazon Prime Video Plan' },
+      { id: 'for_spotify_ind', name: 'Spotify Premium 3 Months', cat: 'cat_streaming', desc: 'Spotify Individual Plan' },
+    ];
+
+    const prevEnvMasterKey = process.env.MASTER_XERO_API_KEY;
+    const testMasterKey = 'mx_master_forensic_test_key_999';
+    let partnerId = '';
+    const boundUserId = '977889911';
+    const masterEndUserId = '977889922';
+
+    try {
+      process.env.MASTER_XERO_API_KEY = testMasterKey;
+
+      // Seed 320 alphabetically-early "Aaa_Filler_..." products + 240 "Lzz_Filler_..." products (= 560 fillers)
+      // BEFORE target brands like Muse, Netflix, Prime Video, Spotify (> position 250 alphabetically!)
+      for (let i = 1; i <= 320; i++) {
+        const pid = `sp_for_aaa_${String(i).padStart(3, '0')}`;
+        const pname = `Aaa_Tool_${String(i).padStart(3, '0')} Plan`;
+        seededIds.push(pid);
+        await db.query(
+          `INSERT INTO supplier_products (
+            id, supplier, supplier_product_id, original_name, original_description,
+            latest_cost, latest_stock, is_unlimited, is_available, supplier_type, raw_payload
+          ) VALUES ($1, 'aitoolshop', $2, $3, 'Filler catalog plan', '1.0000', 10, FALSE, TRUE, 'account', '{}')
+          ON CONFLICT (id) DO NOTHING`,
+          [pid, `sup_${pid}`, pname]
+        );
+        await db.query(
+          `INSERT INTO product_overrides (product_id, category_id, fixed_retail_price, is_hidden, is_featured)
+           VALUES ($1, 'cat_ai-tools', '2.0000', FALSE, FALSE)
+           ON CONFLICT (product_id) DO UPDATE SET is_hidden = FALSE, fixed_retail_price = '2.0000'`,
+          [pid]
+        );
+      }
+
+      for (let i = 1; i <= 240; i++) {
+        const pid = `sp_for_lzz_${String(i).padStart(3, '0')}`;
+        const pname = `Lzz_Suite_${String(i).padStart(3, '0')} Pro`;
+        seededIds.push(pid);
+        await db.query(
+          `INSERT INTO supplier_products (
+            id, supplier, supplier_product_id, original_name, original_description,
+            latest_cost, latest_stock, is_unlimited, is_available, supplier_type, raw_payload
+          ) VALUES ($1, 'aitoolshop', $2, $3, 'Filler suite plan', '1.5000', 10, FALSE, TRUE, 'account', '{}')
+          ON CONFLICT (id) DO NOTHING`,
+          [pid, `sup_${pid}`, pname]
+        );
+        await db.query(
+          `INSERT INTO product_overrides (product_id, category_id, fixed_retail_price, is_hidden, is_featured)
+           VALUES ($1, 'cat_productivity', '3.0000', FALSE, FALSE)
+           ON CONFLICT (product_id) DO UPDATE SET is_hidden = FALSE, fixed_retail_price = '3.0000'`,
+          [pid]
+        );
+      }
+
+      for (const b of targetBrands) {
+        const pid = `sp_${b.id}`;
+        seededIds.push(pid);
+        await db.query(
+          `INSERT INTO supplier_products (
+            id, supplier, supplier_product_id, original_name, original_description,
+            latest_cost, latest_stock, is_unlimited, is_available, supplier_type, raw_payload
+          ) VALUES ($1, 'aitoolshop', $2, $3, $4, '2.0000', 25, FALSE, TRUE, 'account', '{}')
+          ON CONFLICT (id) DO NOTHING`,
+          [pid, `sup_${pid}`, b.name, b.desc]
+        );
+        await db.query(
+          `INSERT INTO product_overrides (product_id, category_id, fixed_retail_price, is_hidden, is_featured)
+           VALUES ($1, $2, '4.5000', FALSE, FALSE)
+           ON CONFLICT (product_id) DO UPDATE SET category_id = $2, is_hidden = FALSE, fixed_retail_price = '4.5000'`,
+          [pid, b.cat]
+        );
+      }
+
+      await pricingService.invalidateCatalogCaches();
+
+      // 1. Verify stats & categories reflect ALL 570+ active plans (no 250 truncation)
+      const createdPartner = await partnerApiService.createPartner({
+        name: 'ForensicTestPartner',
+        userId: boundUserId,
+        rateLimitPerMin: 50,
+        adminId: String(config.telegram.adminIds[0]),
+      });
+      partnerId = createdPartner.partner.id;
+      await ensureAuditUser(boundUserId, '20.0000');
+      await ensureAuditUser(masterEndUserId, '30.0000');
+
+      const manifestRes = await fetch(`${baseUrl}/api/v1/`);
+      assert.strictEqual(manifestRes.status, 200);
+      const manifestRaw = await manifestRes.text();
+      for (const leak of ['aitoolshop', 'nystore', 'cuppon', 'zfour', 'aivaulthub', 'supplier router']) {
+        assert.ok(!manifestRaw.toLowerCase().includes(leak), `/api/v1/ manifest leaked internal term: ${leak}`);
+      }
+
+      const statsRes = await fetch(`${baseUrl}/api/v1/stats`, {
+        headers: { Authorization: `Bearer ${createdPartner.rawApiKey}` },
+      });
+      assert.strictEqual(statsRes.status, 200);
+      const statsJson: any = await statsRes.json();
+      assert.strictEqual(statsJson.ok, true);
+      assert.ok(statsJson.store.plansCount >= 570, `Expected >= 570 active plans indexed, got ${statsJson.store.plansCount}`);
+      assert.strictEqual(statsJson.account.userId, boundUserId);
+
+      // 2. Search every requested brand (positioned way past item #250!)
+      const searchQueries = [
+        { q: 'Muse', expectFamily: 'Muse AI' },
+        { q: 'Muse AI', expectFamily: 'Muse AI' },
+        { q: 'museai', expectFamily: 'Muse AI' },
+        { q: 'ChatGPT', expectFamily: 'ChatGPT' },
+        { q: 'Gemini', expectFamily: 'Gemini' },
+        { q: 'Claude', expectFamily: 'Claude' },
+        { q: 'Canva', expectFamily: 'Canva' },
+        { q: 'CapCut', expectFamily: 'CapCut' },
+        { q: 'Netflix', expectFamily: 'Netflix' },
+        { q: 'Prime Video', expectFamily: 'Prime Video' },
+        { q: 'Spotify', expectFamily: 'Spotify' },
+      ];
+      for (const sq of searchQueries) {
+        const sRes = await fetch(`${baseUrl}/api/v1/search?q=${encodeURIComponent(sq.q)}`);
+        assert.strictEqual(sRes.status, 200);
+        const sRaw = await sRes.text();
+        const sJson: any = JSON.parse(sRaw);
+        assert.strictEqual(sJson.ok, true);
+        assert.ok(
+          Array.isArray(sJson.families) && sJson.families.some((f: any) => f.familyName === sq.expectFamily),
+          `Search "${sq.q}" in 570+ catalog must return family "${sq.expectFamily}", got ${JSON.stringify(sJson.families?.map((f: any) => f.familyName))}`
+        );
+        for (const leak of ['aitoolshop', 'nystore', 'cuppon', 'zfour', 'aivaulthub', 'suppliercost']) {
+          assert.ok(!sRaw.toLowerCase().includes(leak), `Search "${sq.q}" leaked internal term: ${leak}`);
+        }
+      }
+
+      // 3. Verify GET /api/v1/products?family=muse_ai & GET /api/v1/product/sp_for_muse_5b & GET /api/v1/quote
+      const famRes = await fetch(`${baseUrl}/api/v1/products?family=muse_ai`);
+      assert.strictEqual(famRes.status, 200);
+      const famJson: any = await famRes.json();
+      assert.strictEqual(famJson.ok, true);
+      assert.strictEqual(famJson.family.familyName, 'Muse AI');
+      assert.ok(famJson.family.plans.length >= 2);
+
+      const museProdRes = await fetch(`${baseUrl}/api/v1/product/sp_for_muse_5b`);
+      assert.strictEqual(museProdRes.status, 200);
+      const museProdJson: any = await museProdRes.json();
+      assert.strictEqual(museProdJson.ok, true);
+      assert.strictEqual(museProdJson.product.id, 'sp_for_muse_5b');
+      assert.strictEqual(museProdJson.product.sellingPrice, '4.50');
+
+      const museQuoteRes = await fetch(`${baseUrl}/api/v1/quote?productId=sp_for_muse_5b&quantity=3`);
+      assert.strictEqual(museQuoteRes.status, 200);
+      const museQuoteJson: any = await museQuoteRes.json();
+      assert.strictEqual(museQuoteJson.ok, true);
+      assert.strictEqual(museQuoteJson.quote.totalPrice, '13.50');
+
+      // 4. Verify MASTER_XERO_API_KEY + X-User-Id header scoping on /wallet & /orders
+      const masterWalletRes = await fetch(`${baseUrl}/api/v1/wallet`, {
+        headers: {
+          'X-API-Key': testMasterKey,
+          'X-User-Id': masterEndUserId,
+        },
+      });
+      assert.strictEqual(masterWalletRes.status, 200);
+      const masterWalletJson: any = await masterWalletRes.json();
+      assert.strictEqual(masterWalletJson.ok, true);
+      assert.strictEqual(masterWalletJson.wallet.userId, masterEndUserId);
+      assert.strictEqual(masterWalletJson.wallet.available, '30.00');
+
+      // 5. Verify /docs HTML matches live API contract (no "success": true or "results": [], zero supplier leakage)
+      const [docsRes, yamlRes, postmanRes, swaggerRes] = await Promise.all([
+        fetch(`${baseUrl}/docs`),
+        fetch(`${baseUrl}/openapi.yaml`),
+        fetch(`${baseUrl}/postman.json`),
+        fetch(`${baseUrl}/swagger`),
+      ]);
+      assert.strictEqual(docsRes.status, 200);
+      assert.strictEqual(yamlRes.status, 200);
+      assert.strictEqual(postmanRes.status, 200);
+      assert.strictEqual(swaggerRes.status, 200);
+      const docsHtml = await docsRes.text();
+      assert.ok(docsHtml.includes('"ok": true'), '/docs must document actual "ok": true envelope');
+      assert.ok(!docsHtml.includes('"success": true'), '/docs must NOT document stale "success": true');
+      assert.ok(!docsHtml.includes('"results": ['), '/docs must NOT document stale "results": []');
+      assert.ok(docsHtml.includes('"families": ['), '/docs must document "families": [] on search & products');
+      for (const leak of ['aitoolshop', 'nystore', 'cuppon', 'zfour', 'aivaulthub', 'supplier failover triggered']) {
+        assert.ok(!docsHtml.toLowerCase().includes(leak), `/docs leaked internal supplier detail: ${leak}`);
+      }
+    } finally {
+      if (prevEnvMasterKey === undefined) delete process.env.MASTER_XERO_API_KEY;
+      else process.env.MASTER_XERO_API_KEY = prevEnvMasterKey;
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      if (partnerId) {
+        await db.query('DELETE FROM api_clients WHERE id = $1', [partnerId]).catch(() => {});
+      }
+      if (seededIds.length > 0) {
+        await db.query('DELETE FROM product_overrides WHERE product_id = ANY($1)', [seededIds]).catch(() => {});
+        await db.query('DELETE FROM supplier_products WHERE id = ANY($1)', [seededIds]).catch(() => {});
+      }
+      await pricingService.invalidateCatalogCaches().catch(() => {});
+    }
+  });
+
   // SUMMARY & STATS DYNAMIC COMPUTATION
   const total = testResults.length;
   const passed = testResults.filter(r => r.status === 'PASS').length;

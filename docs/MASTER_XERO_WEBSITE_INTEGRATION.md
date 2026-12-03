@@ -87,7 +87,7 @@ const orderRes = await fetch(`${API_BASE}/api/v1/order`, {
 
 ### F. Handling Price Movements & Async Fulfillment
 - If supplier cost changed between quote and checkout, `POST /api/v1/order` rejects safely with `HTTP 400` and message `"Product price has updated from X USDT to Y USDT..."` before any wallet debit. Re-fetch `/quote` and prompt the user to confirm.
-- If `order.status` is `PENDING` or `PROCESSING`, poll `GET /api/v1/order/${orderId}` until `COMPLETED` (credentials in `deliveredItems`) or `FAILED` (funds automatically unlocked).
+- If `order.status` is `PENDING`, `PROCESSING`, or `PENDING_INVITE`, poll `GET /api/v1/order/${orderId}` until `COMPLETED` (credentials in `deliveredItems`) or `FAILED` (funds automatically unlocked).
 
 ---
 

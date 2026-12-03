@@ -1837,6 +1837,7 @@ export class SupplierService {
       redis.del('supplier_ctrl:aitoolshop').catch(() => {}),
       redis.del('supplier_ctrl:list').catch(() => {}),
       supplierEcosystemService.invalidateAvailabilityCache(),
+      pricingService.invalidateCatalogCaches().catch(() => {}),
     ]);
 
     logger.info('Catalogue sync finished', { importedCount, updatedCount, totalCount });
