@@ -19,7 +19,7 @@ class MasterXeroService
 
     public function __construct()
     {
-        $this->baseUrl = rtrim(config('services.master_xero.url', 'https://api.masterxero.com/api/v1'), '/');
+        $this->baseUrl = rtrim(config('services.master_xero.url', 'https://masterxero-production.up.railway.app/api/v1'), '/');
         $this->apiKey  = config('services.master_xero.key', '');
     }
 

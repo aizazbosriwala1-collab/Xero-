@@ -4,7 +4,7 @@
  * Covers: Authentication, Products, Search, Quotes, Order Creation, Wallet, and Order Tracking.
  */
 
-const XERO_API_BASE = process.env.MASTER_XERO_API_URL || 'http://localhost:3000/api/v1';
+const XERO_API_BASE = process.env.MASTER_XERO_API_URL || 'https://masterxero-production.up.railway.app/api/v1';
 const XERO_API_KEY = process.env.MASTER_XERO_API_KEY || 'mx_live_replace_me';
 
 async function xeroServerFetch(path: string, init?: RequestInit) {
@@ -72,6 +72,11 @@ export async function GET(request: Request) {
 
   if (action === 'orders') {
     const { status, data } = await xeroServerFetch('/orders?limit=20');
+    return Response.json(data, { status });
+  }
+
+  if (action === 'stats') {
+    const { status, data } = await xeroServerFetch('/stats');
     return Response.json(data, { status });
   }
 

@@ -6,7 +6,13 @@
 
 import React, { useEffect, useState } from 'react';
 
-export function MasterXeroStorefront({ apiBase = '/api/v1', partnerApiKey }: { apiBase?: string; partnerApiKey?: string }) {
+export function MasterXeroStorefront({
+  apiBase = '/api/v1', // In external React apps use your BFF proxy or 'https://masterxero-production.up.railway.app/api/v1'
+  partnerApiKey,
+}: {
+  apiBase?: string;
+  partnerApiKey?: string;
+}) {
   const [categories, setCategories] = useState<any[]>([]);
   const [families, setFamilies] = useState<any[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<string>('');

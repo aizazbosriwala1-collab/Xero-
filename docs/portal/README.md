@@ -1,6 +1,6 @@
-# MASTER XERO Developer Portal (`developers.masterxero.com`)
+# MASTER XERO API Documentation (`/docs`)
 
-Welcome to the official **MASTER XERO Developer Portal** content repository. This guide contains all 17 documentation sections for `developers.masterxero.com`.
+Reference documentation for **MASTER XERO API V1** (`https://masterxero-production.up.railway.app/docs`).
 
 ---
 
@@ -29,7 +29,7 @@ Welcome to the official **MASTER XERO Developer Portal** content repository. Thi
 ## 1. Introduction
 
 **MASTER XERO API V1** (`/api/v1/*`) is the single gateway powering the MASTER XERO digital commerce ecosystem. Whether you are building the Official Website, a Reseller Partner Storefront, or a Mobile App, you interact with one unified REST API backed by:
-- **500+ Digital Products** organized into clean **Product Families** (`Muse AI`, `ChatGPT`, `Claude`, `Gemini`, `Canva`, `CapCut`, `Spotify`, `Netflix`, etc.) and **9 V3 Categories**.
+- **Available Products & Plans** organized into clean **Product Families** (`Muse AI`, `ChatGPT`, `Claude`, `Gemini`, `Canva`, `CapCut`, `Spotify`, `Netflix`, etc.) and **9 V3 Categories**.
 - **Loss-Proof Smart Pricing** in `USDT`.
 - **Automated Internal Fulfillment & Automatic Failover** with zero upstream metadata exposure.
 - **Atomic Double-Entry Wallet & AES-256-GCM Credential Vault**.
@@ -125,7 +125,7 @@ Executes an atomic purchase:
 3. Locks USDT funds (`LOCK`), routes fulfillment across primary/backup suppliers, encrypts credentials (`AES-256-GCM`), debits wallet (`DEBIT`), or unlocks funds (`UNLOCK`) if all suppliers fail.
 
 ### `GET /api/v1/order/:id` *(Authenticated)*
-Returns order status (`PENDING`, `PROCESSING`, `COMPLETED`, `FAILED`, `REFUNDED`) and decrypted `deliveredItems`.
+Returns order status (`PENDING`, `PROCESSING`, `PENDING_INVITE`, `COMPLETED`, `FAILED`, `REFUNDED`, `UNCERTAIN`) and decrypted `deliveredItems`.
 
 ### `GET /api/v1/orders` *(Authenticated)*
 Returns recent orders (`?limit=20`, max `50`) for the authenticated partner or customer.

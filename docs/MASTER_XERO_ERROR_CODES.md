@@ -22,10 +22,10 @@ All error responses from `MASTER XERO API V1` return standard JSON with `"ok": f
 | **`204 No Content`** | CORS Preflight | `OPTIONS` preflight succeeded. | — |
 | **`400 Bad Request`** | Validation / Business Rule | Missing parameters, invalid email/quantity, price changed, out of stock, or insufficient wallet balance. | Only after fixing input / refreshing quote or balance |
 | **`401 Unauthorized`** | Authentication | Missing, invalid, rotated, or revoked `X-API-Key` / `Bearer` token. | No — verify active `mx_live_*` key |
-| **`403 Forbidden`** | Authorization | Authenticated partner attempted to inspect an order belonging to another user. | No |
+| **`403 Forbidden`** | Authorization | Authenticated partner lacks required scope permission or attempted to inspect another user's order. | No |
 | **`404 Not Found`** | Resource Missing | Product ID, `familyKey`, or `orderId` does not exist or is currently hidden/frozen by Loss Protection. | No — refresh catalog |
-| **`409 Conflict` / Duplicate Idempotency** | Idempotency Replay / Ownership | Same `idempotencyKey` re-submitted by the owning user replays the original order (`200 OK`); if submitted by a *different* user, rejected with `"Access denied: Idempotency key belongs to another customer."` | Yes (for same user with same key) |
-| **`422` / `400` Validation Error** | Input Schema | Invalid `quantity` (`1..50`), malformed `customerEmail`, or search `q > 120` chars. | No — fix payload |
+| **`409 Conflict`** | Idempotency Ownership Conflict | Same `idempotencyKey` re-submitted by the owning user replays the original order (`200 OK`); if submitted by a *different* user, returns `HTTP 409` with `"Access denied: Idempotency key belongs to another customer."` | Yes (for same user with same key) |
+| **`400` Validation Error** | Input Schema | Invalid `quantity` (`1..50`), malformed `customerEmail`, bad `expectedUnitPrice`, `idempotencyKey > 128` chars, malformed JSON body, or search `q > 120` chars. | No — fix payload |
 | **`429 Too Many Requests`** | Rate Limit | Partner exceeded `rate_limit_per_min` requests in the current 60-second UTC window. | Yes — wait until `X-RateLimit-Reset` |
 | **`500 Internal Server Error`** | Unexpected Fault | Unhandled database or internal exception. | Yes — retry with exponential backoff & same `idempotencyKey` |
 | **`503 Service Unavailable`** | Safety / Config Gate | Production server has not yet configured authentication or DB readiness check failed. | Yes — after service readiness |
@@ -47,7 +47,7 @@ Returned when:
 ```
 
 ### 2.2 `403 Forbidden`
-Returned when a Partner API key (`CLIENT` mode) requests `GET /api/v1/order/:id` for an order placed by a different `userId`:
+Returned when a Partner API key (`CLIENT` mode) lacks the required scope permission or requests `GET /api/v1/order/:id` for an order placed by a different `userId`:
 
 ```json
 {
@@ -83,16 +83,19 @@ MASTER XERO enforces strict idempotency on `POST /api/v1/order` via `idempotency
   }
   ```
 
-### 2.5 `422` / `400` Validation Errors
+### 2.5 `400` Validation Errors
 Input validation errors return `HTTP 400` with exact field guidance:
 
 | Endpoint | Trigger Condition | Exact Error Message |
 | :--- | :--- | :--- |
 | `GET /api/v1/search` | `q.length > 120` | `"Search query must be 120 characters or fewer."` |
 | `GET /api/v1/quote` | Missing `productId` | `"productId query parameter is required."` |
+| `POST /api/v1/order` | Malformed JSON body | `"Malformed JSON request body."` |
 | `POST /api/v1/order` | Missing `productId` | `"productId is required."` |
 | `POST /api/v1/order` | `quantity < 1` or `> 50` | `"quantity must be an integer between 1 and 50."` |
 | `POST /api/v1/order` | Bad `customerEmail` | `"Invalid customerEmail format."` |
+| `POST /api/v1/order` | Bad `expectedUnitPrice` | `"Invalid expectedUnitPrice format."` / `"expectedUnitPrice must be a positive number."` |
+| `POST /api/v1/order` | `idempotencyKey > 128` chars | `"idempotencyKey must be a string of 128 characters or fewer."` |
 | `POST /api/v1/order` | Product requires email but omitted | `"A valid email address is required for this product delivery/invite."` |
 | `POST /api/v1/order` | Master key without `userId` | `"userId is required for order placement."` |
 

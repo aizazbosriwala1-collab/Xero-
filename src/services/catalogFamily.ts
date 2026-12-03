@@ -450,8 +450,8 @@ export class CatalogFamilyService {
         planLabel: fam.planLabel,
         tierBadge: fam.explicitBadge || '📦',
         description: item.description,
-        categoryId: catMeta.id,
-        categoryName: catMeta.name,
+        categoryId: bucket.categoryId,
+        categoryName: bucket.categoryName,
         sellingPrice: item.sellingPrice,
         stock: item.stock,
         isUnlimited: item.isUnlimited,
@@ -468,6 +468,7 @@ export class CatalogFamilyService {
     const families: ProductFamilyDTO[] = [];
     const categoryFamilyCounts: Record<string, number> = {};
     const categoryPlanCounts: Record<string, number> = {};
+    let totalPlans = 0;
 
     for (const b of buckets.values()) {
       b.plans.sort((a, c) => {
@@ -494,10 +495,11 @@ export class CatalogFamilyService {
       const inStockCount = sanitizedPlans.filter(p => p.isUnlimited || p.stock > 0).length;
 
       const searchText = [
+        b.familyKey,
         b.familyName,
         b.categoryName,
         b.categorySlug,
-        ...sanitizedPlans.map(p => `${p.name} ${p.planLabel} ${p.description.slice(0, 140)}`),
+        ...sanitizedPlans.map(p => `${p.id} ${p.name} ${p.planLabel} ${p.description.slice(0, 140)}`),
       ]
         .join(' ')
         .toLowerCase();
@@ -520,6 +522,7 @@ export class CatalogFamilyService {
 
       categoryFamilyCounts[b.categoryId] = (categoryFamilyCounts[b.categoryId] || 0) + 1;
       categoryPlanCounts[b.categoryId] = (categoryPlanCounts[b.categoryId] || 0) + sanitizedPlans.length;
+      totalPlans += sanitizedPlans.length;
     }
 
     families.sort((a, b) => {
@@ -534,7 +537,7 @@ export class CatalogFamilyService {
       categoryFamilyCounts,
       categoryPlanCounts,
       totalFamilies: families.length,
-      totalPlans: catalogItems.length,
+      totalPlans,
     };
 
     this.memSnapshot = { ver, expiresAt: now + 15_000, data: snapshot };

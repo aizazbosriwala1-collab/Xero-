@@ -5,7 +5,7 @@
  */
 
 export interface MasterXeroConfig {
-  baseUrl: string; // e.g. "https://api.masterxero.com/api/v1"
+  baseUrl: string; // e.g. "https://masterxero-production.up.railway.app/api/v1"
   apiKey: string;  // "mx_live_xxxxx" or MASTER_XERO_API_KEY
 }
 

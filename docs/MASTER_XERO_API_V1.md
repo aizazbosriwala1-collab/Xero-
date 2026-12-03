@@ -170,6 +170,7 @@ Returns Product Families with nested structured Plans (or flat `plans` array whe
           "categoryId": "cat_ai-tools",
           "categoryName": "🧠 AI & Bots",
           "sellingPrice": "2.50",
+          "currency": "USDT",
           "stock": 25,
           "isUnlimited": false,
           "requiresEmail": false,
@@ -240,7 +241,7 @@ Searches product families and plans by keyword, ranked by exact brand match, pre
 **Query Parameters**
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `q` or `query` | `string` | `""` | Search keyword (max 120 chars, e.g. `muse`, `chatgpt`, `claude`) |
+| `q`, `query`, `keyword`, or `search` | `string` | `""` | Search keyword (max 120 chars, e.g. `muse`, `chatgpt`, `claude`) |
 | `categoryId` | `string` | — | Optional category filter |
 | `page` | `integer` | `1` | Page number |
 | `pageSize` | `integer` | `12` | Results per page (`1..50`) |
@@ -254,7 +255,32 @@ Searches product families and plans by keyword, ranked by exact brand match, pre
   "pageSize": 12,
   "total": 1,
   "totalPages": 1,
-  "families": []
+  "families": [
+    {
+      "familyKey": "muse_ai",
+      "familyName": "Muse AI",
+      "iconEmoji": "🧠",
+      "categoryId": "cat_ai-tools",
+      "categorySlug": "ai-tools",
+      "categoryName": "🧠 AI & Bots",
+      "planCount": 2,
+      "minPrice": "2.50",
+      "maxPrice": "9.90",
+      "inStockCount": 2,
+      "isFeatured": true,
+      "plans": [
+        {
+          "id": "sp_muse_1b",
+          "name": "Muse AI 1B",
+          "planLabel": "1 Billion Tokens",
+          "sellingPrice": "2.50",
+          "currency": "USDT",
+          "stock": 25,
+          "isAvailable": true
+        }
+      ]
+    }
+  ]
 }
 ```
 
@@ -310,8 +336,11 @@ Executes a purchase through the atomic USDT wallet ledger and multi-supplier fai
 {
   "ok": true,
   "order": {
+    "id": "ord_1764648000_ab12c",
     "orderId": "ord_1764648000_ab12c",
     "status": "COMPLETED",
+    "totalCharged": "2.50",
+    "currency": "USDT",
     "deliveredItems": ["MUSE-TOKEN-KEY-001"],
     "message": "Order fulfilled and delivered."
   }
@@ -321,19 +350,115 @@ Executes a purchase through the atomic USDT wallet ledger and multi-supplier fai
 ---
 
 ### 4.8 `GET /api/v1/order/:id` & `GET /api/v1/order?id=...` *(Authenticated)* — Order Detail & Credentials
-Returns sanitized order status and decrypted `deliveredItems` for the owning user (`CLIENT` mode) or any order (`MASTER` mode). Returns `403` if a Partner attempts to read another user's order, or `404` if not found.
+Returns sanitized order status and decrypted `deliveredItems` for the owning user (`CLIENT` mode) or any order (`MASTER` mode). Returns `403` if a Partner attempts to read another user's order or lacks required scopes, or `404` if not found.
+
+**Response (`200 OK`)**
+```json
+{
+  "ok": true,
+  "order": {
+    "id": "ord_1764648000_ab12c",
+    "userId": "911252228",
+    "productId": "sp_muse_1b",
+    "productName": "Muse AI 1B",
+    "quantity": 1,
+    "unitPrice": "2.50",
+    "totalPrice": "2.50",
+    "currency": "USDT",
+    "status": "COMPLETED",
+    "deliveredItems": ["MUSE-TOKEN-KEY-001"],
+    "createdAt": "2026-12-02T04:00:00.000Z"
+  }
+}
+```
 
 ---
 
 ### 4.9 `GET /api/v1/orders` *(Authenticated)* — Order History
 Lists up to 50 (`?limit=20`, max `50`) recent orders for the authenticated user with decrypted credentials and zero supplier fields.
 
+**Response (`200 OK`)**
+```json
+{
+  "ok": true,
+  "orders": [
+    {
+      "id": "ord_1764648000_ab12c",
+      "productId": "sp_muse_1b",
+      "productName": "Muse AI 1B",
+      "quantity": 1,
+      "unitPrice": "2.50",
+      "totalPrice": "2.50",
+      "currency": "USDT",
+      "status": "COMPLETED",
+      "deliveredItems": ["MUSE-TOKEN-KEY-001"],
+      "createdAt": "2026-12-02T04:00:00.000Z"
+    }
+  ]
+}
+```
+
 ---
 
 ### 4.10 `GET /api/v1/wallet` *(Authenticated)* — Wallet Balance & Ledger
 Returns the authenticated account's `USDT` `balance`, `locked`, `available`, and up to 50 (`?limit=10`, max `50`) ledger entries (`CREDIT`, `LOCK`, `DEBIT`, `UNLOCK`).
 
+**Response (`200 OK`)**
+```json
+{
+  "ok": true,
+  "wallet": {
+    "userId": "911252228",
+    "currency": "USDT",
+    "balance": "47.50",
+    "locked": "0.00",
+    "available": "47.50"
+  },
+  "history": [
+    {
+      "id": "led_1764648000_1",
+      "entryType": "DEBIT",
+      "amount": "2.5000",
+      "balanceAfter": "47.5000",
+      "reason": "Purchase order ord_1764648000_ab12c",
+      "createdAt": "2026-12-02T04:00:00.000Z"
+    }
+  ]
+}
+```
+
 ---
 
 ### 4.11 `GET /api/v1/stats` *(Authenticated)* — Store, Account & Partner Usage Metrics
 Returns storefront catalog totals (`categoriesCount`, `familiesCount`, `plansCount`), `account` balance/orders summary, and real-time `partner` metrics (`requestsToday`, `totalRequests`, `ordersToday`, `totalOrders`, `revenueTodayUsdt`, `totalRevenueUsdt`, `rateLimitPerMin`) when authenticated via a Partner API key.
+
+**Response (`200 OK`)**
+```json
+{
+  "ok": true,
+  "store": {
+    "categoriesCount": 9,
+    "familiesCount": 45,
+    "plansCount": 180
+  },
+  "account": {
+    "userId": "911252228",
+    "walletBalanceUsdt": "47.50",
+    "walletAvailableUsdt": "47.50",
+    "ordersCount": 4
+  },
+  "partner": {
+    "partnerId": "mxp_mx5oglhr_j1o6",
+    "partnerName": "Official Partner Store",
+    "keyPrefix": "mx_live_aff7c8...5f86",
+    "isActive": true,
+    "rateLimitPerMin": 120,
+    "requestsToday": 42,
+    "totalRequests": 310,
+    "ordersToday": 3,
+    "totalOrders": 19,
+    "revenueTodayUsdt": "29.70",
+    "totalRevenueUsdt": "188.10"
+  }
+}
+```

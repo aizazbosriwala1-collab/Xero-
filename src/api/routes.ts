@@ -220,7 +220,7 @@ MASTER XERO API V1</pre>
 
     <section id="auth">
       <h2>Authentication</h2>
-      <p>All authenticated endpoints require an API key generated from the Telegram bot. Pass your key using the <code>X-API-Key</code> header or HTTP Bearer authentication.</p>
+      <p>All authenticated endpoints require an API key generated from the Telegram bot. Pass your key using the <code>X-API-Key</code> header or HTTP Bearer authentication. Backend-for-Frontend (BFF) website keys may also pass the end-customer ID via <code>X-User-Id</code>.</p>
       <pre># Header Example
 X-API-Key: mx_live_xxxxx
 
@@ -335,6 +335,7 @@ data = res.json()</pre>
           "categoryId": "cat_ai-tools",
           "categoryName": "🧠 AI &amp; Bots",
           "sellingPrice": "2.50",
+          "currency": "USDT",
           "stock": 25,
           "isUnlimited": false,
           "requiresEmail": false,
@@ -410,7 +411,7 @@ data = res.json()</pre>
       <!-- 4. Search -->
       <div class="card" id="get-search">
         <h3><span class="badge get">GET</span> /api/v1/search?q={query}</h3>
-        <p>Perform indexed multi-plan fuzzy search across the entire product catalog.</p>
+        <p>Perform indexed multi-plan fuzzy search across the entire product catalog. Accepts <code>q</code> (or <code>query</code> / <code>keyword</code> / <code>search</code>) and optional <code>categoryId</code>, <code>page</code>, <code>pageSize</code>.</p>
         
         <h4>cURL Example</h4>
         <pre>curl -X GET "https://masterxero-production.up.railway.app/api/v1/search?q=muse" \\
@@ -458,6 +459,7 @@ data = res.json()</pre>
           "name": "Muse AI 5B",
           "planLabel": "5 Billion Tokens",
           "sellingPrice": "9.90",
+          "currency": "USDT",
           "stock": 42,
           "isAvailable": true
         }
@@ -556,8 +558,11 @@ data = res.json()</pre>
         <pre>{
   "ok": true,
   "order": {
+    "id": "ord_1764648000_ab12c",
     "orderId": "ord_1764648000_ab12c",
     "status": "COMPLETED",
+    "totalCharged": "9.90",
+    "currency": "USDT",
     "deliveredItems": ["MUSE-TOKEN-KEY-001"],
     "message": "Order fulfilled and delivered."
   }
@@ -570,11 +575,11 @@ data = res.json()</pre>
         <p>Retrieve details and delivery credentials for a specific order ID.</p>
         
         <h4>cURL Example</h4>
-        <pre>curl -X GET "https://masterxero-production.up.railway.app/api/v1/order/mx_ord_778899" \\
+        <pre>curl -X GET "https://masterxero-production.up.railway.app/api/v1/order/ord_1764648000_ab12c" \\
   -H "X-API-Key: mx_live_xxxxx"</pre>
 
         <h4>Node.js Example</h4>
-        <pre>const res = await fetch('https://masterxero-production.up.railway.app/api/v1/order/mx_ord_778899', {
+        <pre>const res = await fetch('https://masterxero-production.up.railway.app/api/v1/order/ord_1764648000_ab12c', {
   headers: { 'X-API-Key': 'mx_live_xxxxx' }
 });
 const data = await res.json();</pre>
@@ -582,7 +587,7 @@ const data = await res.json();</pre>
         <h4>Python Example</h4>
         <pre>import requests
 res = requests.get(
-    "https://masterxero-production.up.railway.app/api/v1/order/mx_ord_778899",
+    "https://masterxero-production.up.railway.app/api/v1/order/ord_1764648000_ab12c",
     headers={"X-API-Key": "mx_live_xxxxx"}
 )
 data = res.json()</pre>
@@ -774,12 +779,17 @@ data = res.json()</pre>
           <tr>
             <td><code>403</code></td>
             <td>Forbidden</td>
-            <td>Attempted to inspect an order belonging to another account.</td>
+            <td>API key lacks required scope permission or attempted to access another account's order.</td>
           </tr>
           <tr>
             <td><code>404</code></td>
             <td>Not Found</td>
             <td>Product, family, or order ID not found or currently unavailable.</td>
+          </tr>
+          <tr>
+            <td><code>409</code></td>
+            <td>Conflict (Idempotency)</td>
+            <td>Supplied <code>idempotencyKey</code> belongs to another customer account.</td>
           </tr>
           <tr>
             <td><code>429</code></td>
@@ -802,10 +812,10 @@ data = res.json()</pre>
 
     <section id="ratelimits">
       <h2>Rate Limits</h2>
-      <p>Standard Partner API keys are rate limited to <strong>120 requests per minute</strong>. Response headers include rate limit metadata:</p>
+      <p>Standard Partner API keys are rate limited to <strong>120 requests per minute</strong>. Response headers include rate limit metadata (<code>X-RateLimit-Reset</code> is a UTC epoch timestamp in seconds):</p>
       <pre>X-RateLimit-Limit: 120
 X-RateLimit-Remaining: 118
-X-RateLimit-Reset: 60</pre>
+X-RateLimit-Reset: 1764648060</pre>
     </section>
 
     <section id="resources">
@@ -839,6 +849,7 @@ apiRouter.get('/swagger', (_req: Request, res: Response) => {
       window.ui = SwaggerUIBundle({
         url: '/openapi.yaml',
         dom_id: '#swagger-ui',
+        persistAuthorization: true,
         presets: [SwaggerUIBundle.presets.apis, SwaggerUIBundle.SwaggerUIStandalonePreset],
         layout: "BaseLayout",
       });
@@ -851,6 +862,7 @@ apiRouter.get('/swagger', (_req: Request, res: Response) => {
 apiRouter.get('/openapi.yaml', (_req: Request, res: Response) => {
   const filePath = path.resolve(process.cwd(), 'docs/openapi/master-xero-v1.yaml');
   if (fs.existsSync(filePath)) {
+    res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Content-Type', 'text/yaml; charset=utf-8');
     res.sendFile(filePath);
   } else {
@@ -861,6 +873,7 @@ apiRouter.get('/openapi.yaml', (_req: Request, res: Response) => {
 apiRouter.get('/postman.json', (_req: Request, res: Response) => {
   const filePath = path.resolve(process.cwd(), 'docs/postman/master-xero-v1.postman_collection.json');
   if (fs.existsSync(filePath)) {
+    res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.sendFile(filePath);
   } else {

@@ -11958,6 +11958,222 @@ export async function runComprehensiveTests() {
     }
   });
 
+  await it('Hardening Phase: Scope Enforcement, 409 Idempotency Conflict, Malformed JSON 400, Pagination Bounds, Category Invariants & Spec Parity', 'mock_integration', async () => {
+    const { partnerApiService } = await import('../src/services/partnerApi.js');
+    const app = express();
+    app.use(express.json());
+    app.use(apiRouter);
+
+    const server = http.createServer(app);
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()));
+    const addr = server.address() as { port: number };
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    let prodId = 'sp_hardening_muse_1b';
+    let partnerAId = '';
+    let partnerBId = '';
+    let readOnlyId = '';
+    const prevLive = config.safety.liveOrderingEnabled;
+    (config.safety as any).liveOrderingEnabled = true;
+    supplierService.setTestApiKey('mock_hardening_key');
+    supplierService.setFetchOverride(async () => {
+      return new Response(
+        JSON.stringify({ status: 'completed', order_ref: 'ORD_HARDENING_1', items: ['HARDEN-KEY-001'] }),
+        { status: 200 }
+      );
+    });
+
+    try {
+      prodId = await insertTestProduct({
+        id: 'hardening_muse_1b',
+        name: 'Muse AI 1B Hardening',
+        description: 'Muse AI 1 Billion Tokens Hardening Plan',
+        cost: '1.0000',
+        stock: 20,
+      });
+      await pricingService.setFixedRetailPrice(prodId, '2.50', 'ADMIN_TEST');
+      await pricingService.invalidateCatalogCaches(prodId);
+
+      const partnerA = await partnerApiService.createPartner({
+        name: 'HardeningPartnerA',
+        userId: '988111001',
+        rateLimitPerMin: 100,
+        adminId: String(config.telegram.adminIds[0]),
+      });
+      const partnerB = await partnerApiService.createPartner({
+        name: 'HardeningPartnerB',
+        userId: '988111002',
+        rateLimitPerMin: 100,
+        adminId: String(config.telegram.adminIds[0]),
+      });
+      const readOnly = await partnerApiService.createPartner({
+        name: 'HardeningReadOnly',
+        userId: '988111003',
+        rateLimitPerMin: 100,
+        scopes: ['read'],
+        adminId: String(config.telegram.adminIds[0]),
+      });
+      partnerAId = partnerA.partner.id;
+      partnerBId = partnerB.partner.id;
+      readOnlyId = readOnly.partner.id;
+
+      await ensureAuditUser(partnerA.partner.userId, '20.0000');
+      await ensureAuditUser(partnerB.partner.userId, '20.0000');
+      await ensureAuditUser(readOnly.partner.userId, '20.0000');
+
+      // 1. Scope Enforcement
+      const roOrders = await fetch(`${baseUrl}/api/v1/orders`, {
+        headers: { 'X-API-Key': readOnly.rawApiKey },
+      });
+      assert.strictEqual(roOrders.status, 200);
+
+      const roWallet = await fetch(`${baseUrl}/api/v1/wallet`, {
+        headers: { 'X-API-Key': readOnly.rawApiKey },
+      });
+      assert.strictEqual(roWallet.status, 403);
+
+      const roStats = await fetch(`${baseUrl}/api/v1/stats`, {
+        headers: { 'X-API-Key': readOnly.rawApiKey },
+      });
+      assert.strictEqual(roStats.status, 403);
+
+      const roOrderPost = await fetch(`${baseUrl}/api/v1/order`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-API-Key': readOnly.rawApiKey },
+        body: JSON.stringify({ productId: prodId, quantity: 1 }),
+      });
+      assert.strictEqual(roOrderPost.status, 403);
+
+      // 2. Malformed JSON & Invalid Price Validation return clean JSON 400
+      const badJsonRes = await fetch(`${baseUrl}/api/v1/order`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-API-Key': partnerA.rawApiKey },
+        body: '{invalid-json',
+      });
+      assert.strictEqual(badJsonRes.status, 400);
+      const badJsonBody: any = await badJsonRes.json();
+      assert.strictEqual(badJsonBody.ok, false);
+
+      const badPriceRes = await fetch(`${baseUrl}/api/v1/order`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-API-Key': partnerA.rawApiKey },
+        body: JSON.stringify({ productId: prodId, quantity: 1, expectedUnitPrice: 'not-a-price' }),
+      });
+      assert.strictEqual(badPriceRes.status, 400);
+
+      // 3. Idempotent Order + Additive Fields + Cross-User 409 Conflict + Cross-User Order Access 403
+      const sharedIdem = `idem_hardening_shared_${Date.now()}`;
+      const ord1Res = await fetch(`${baseUrl}/api/v1/order`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-API-Key': partnerA.rawApiKey },
+        body: JSON.stringify({
+          productId: prodId,
+          quantity: 1,
+          expectedUnitPrice: '2.50',
+          idempotencyKey: sharedIdem,
+        }),
+      });
+      assert.strictEqual(ord1Res.status, 200);
+      const ord1Json: any = await ord1Res.json();
+      assert.strictEqual(ord1Json.ok, true);
+      assert.ok(ord1Json.order.orderId);
+      assert.strictEqual(ord1Json.order.id, ord1Json.order.orderId);
+      assert.strictEqual(ord1Json.order.currency, 'USDT');
+      assert.strictEqual(ord1Json.order.totalCharged, '2.50');
+
+      // Same partner replay -> 200 same orderId, single debit
+      const replayRes = await fetch(`${baseUrl}/api/v1/order`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-API-Key': partnerA.rawApiKey },
+        body: JSON.stringify({ productId: prodId, quantity: 1, idempotencyKey: sharedIdem }),
+      });
+      assert.strictEqual(replayRes.status, 200);
+      const replayJson: any = await replayRes.json();
+      assert.strictEqual(replayJson.order.orderId, ord1Json.order.orderId);
+
+      // Different partner reuses same idempotencyKey -> 409 Conflict
+      const conflictRes = await fetch(`${baseUrl}/api/v1/order`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-API-Key': partnerB.rawApiKey },
+        body: JSON.stringify({ productId: prodId, quantity: 1, idempotencyKey: sharedIdem }),
+      });
+      assert.strictEqual(conflictRes.status, 409);
+
+      // Cross-user GET /order/:id -> 403 Forbidden
+      const crossReadRes = await fetch(`${baseUrl}/api/v1/order/${ord1Json.order.orderId}`, {
+        headers: { 'X-API-Key': partnerB.rawApiKey },
+      });
+      assert.strictEqual(crossReadRes.status, 403);
+
+      // 4. Pagination Out-of-Range, Plan Currency, Search by ID/familyKey & Category Invariants
+      const [catRes, flatProdRes, highPageRes, highSearchRes, idSearchRes] = await Promise.all([
+        fetch(`${baseUrl}/api/v1/categories`),
+        fetch(`${baseUrl}/api/v1/products?flat=true&page=1&pageSize=20`),
+        fetch(`${baseUrl}/api/v1/products?page=9999&pageSize=20`),
+        fetch(`${baseUrl}/api/v1/search?q=Muse&page=9999&pageSize=12`),
+        fetch(`${baseUrl}/api/v1/search?q=${encodeURIComponent(prodId)}`),
+      ]);
+      assert.strictEqual(catRes.status, 200);
+      const catJson: any = await catRes.json();
+      const famSum = catJson.categories.reduce((acc: number, c: any) => acc + c.familyCount, 0);
+      const planSum = catJson.categories.reduce((acc: number, c: any) => acc + c.planCount, 0);
+      assert.strictEqual(famSum, catJson.totalFamilies);
+      assert.strictEqual(planSum, catJson.totalPlans);
+
+      const flatJson: any = await flatProdRes.json();
+      assert.ok(Array.isArray(flatJson.plans) && flatJson.plans.length > 0);
+      assert.strictEqual(flatJson.plans[0].currency, 'USDT');
+      assert.strictEqual(flatJson.plans[0].supplier, undefined);
+      assert.strictEqual(flatJson.plans[0].supplierCost, undefined);
+
+      const highPageJson: any = await highPageRes.json();
+      assert.strictEqual(highPageJson.page, 9999);
+      assert.deepStrictEqual(highPageJson.families, []);
+
+      const highSearchJson: any = await highSearchRes.json();
+      assert.strictEqual(highSearchJson.page, 9999);
+      assert.deepStrictEqual(highSearchJson.families, []);
+
+      const idSearchJson: any = await idSearchRes.json();
+      assert.ok(idSearchJson.families.some((f: any) => f.plans.some((p: any) => p.id === prodId)));
+
+      // 5. OpenAPI, Postman, Swagger & /docs Parity Check
+      const [yamlRes, postmanRes, docsRes, swaggerRes] = await Promise.all([
+        fetch(`${baseUrl}/openapi.yaml`),
+        fetch(`${baseUrl}/postman.json`),
+        fetch(`${baseUrl}/docs`),
+        fetch(`${baseUrl}/swagger`),
+      ]);
+      const yamlText = await yamlRes.text();
+      const postmanJson: any = await postmanRes.json();
+      const docsHtml = await docsRes.text();
+      const swaggerHtml = await swaggerRes.text();
+
+      assert.ok(yamlText.includes('https://masterxero-production.up.railway.app'));
+      assert.ok(yamlText.includes('PENDING_INVITE'));
+      assert.ok(yamlText.includes('UNCERTAIN'));
+      assert.ok(yamlText.includes("'409':"));
+      assert.strictEqual(postmanJson.variable.find((v: any) => v.key === 'baseUrl')?.value, 'https://masterxero-production.up.railway.app/api/v1');
+      assert.ok(docsHtml.includes('X-RateLimit-Reset: 1764648060'));
+      assert.ok(docsHtml.includes('X-User-Id'));
+      assert.ok(swaggerHtml.includes('persistAuthorization: true'));
+      for (const leak of ['aitoolshop', 'nystore', 'cuppon', 'zfour', 'aivaulthub']) {
+        assert.ok(!yamlText.toLowerCase().includes(leak), `OpenAPI leaked supplier: ${leak}`);
+        assert.ok(!JSON.stringify(postmanJson).toLowerCase().includes(leak), `Postman leaked supplier: ${leak}`);
+      }
+    } finally {
+      (config.safety as any).liveOrderingEnabled = prevLive;
+      supplierService.resetTestState();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      for (const pid of [partnerAId, partnerBId, readOnlyId].filter(Boolean)) {
+        await db.query('DELETE FROM api_clients WHERE id = $1', [pid]).catch(() => {});
+      }
+      await db.query('DELETE FROM product_overrides WHERE product_id = $1', [prodId]).catch(() => {});
+      await db.query('DELETE FROM supplier_products WHERE id = $1', [prodId]).catch(() => {});
+      await pricingService.invalidateCatalogCaches().catch(() => {});
+    }
+  });
+
   // SUMMARY & STATS DYNAMIC COMPUTATION
   const total = testResults.length;
   const passed = testResults.filter(r => r.status === 'PASS').length;

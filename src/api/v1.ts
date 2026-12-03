@@ -188,6 +188,28 @@ export async function requireV1ApiAuth(req: AuthedV1Request, res: Response, next
   });
 }
 
+function requireV1Scope(...allowedScopes: Array<'read' | 'order' | 'wallet' | 'stats'>) {
+  return (req: AuthedV1Request, res: Response, next: NextFunction): void => {
+    if (!req.v1Auth) {
+      res.status(401).json({ ok: false, error: 'Unauthorized: authentication required.' });
+      return;
+    }
+    if (req.v1Auth.authMode === 'MASTER') {
+      next();
+      return;
+    }
+    const scopes = req.v1Auth.scopes.map(s => s.toLowerCase());
+    if (scopes.includes('*') || allowedScopes.some(reqScope => scopes.includes(reqScope))) {
+      next();
+      return;
+    }
+    res.status(403).json({
+      ok: false,
+      error: `Forbidden: API key lacks required "${allowedScopes.join('" or "')}" permission.`,
+    });
+  };
+}
+
 function resolveEffectiveUserId(req: AuthedV1Request): string | null {
   if (!req.v1Auth) return null;
   if (req.v1Auth.authMode === 'CLIENT') {
@@ -201,9 +223,21 @@ function resolveEffectiveUserId(req: AuthedV1Request): string | null {
   return candidate;
 }
 
-function stripFamilySearchMetadata<T extends { searchText?: string }>(fam: T): Omit<T, 'searchText'> {
-  const { searchText: _omit, ...rest } = fam;
-  return rest;
+function stripFamilySearchMetadata<T extends { searchText?: string; plans?: Array<Record<string, any>> }>(
+  fam: T
+): Omit<T, 'searchText'> {
+  const { searchText: _omit, plans, ...rest } = fam;
+  return {
+    ...rest,
+    ...(Array.isArray(plans)
+      ? {
+          plans: plans.map(p => ({
+            ...p,
+            currency: p.currency || 'USDT',
+          })),
+        }
+      : {}),
+  } as Omit<T, 'searchText'>;
 }
 
 // =============================================================================
@@ -291,7 +325,8 @@ apiV1Router.get('/products', async (req: Request, res: Response) => {
       pageSize,
     });
 
-    const sanitizedFamilies = resPage.families.map(stripFamilySearchMetadata);
+    const sanitizedFamilies =
+      page > resPage.totalPages ? [] : resPage.families.map(stripFamilySearchMetadata);
     res.json({
       ok: true,
       page,
@@ -299,7 +334,7 @@ apiV1Router.get('/products', async (req: Request, res: Response) => {
       totalFamilies: resPage.total,
       totalPages: resPage.totalPages,
       families: sanitizedFamilies,
-      ...(flatMode ? { plans: sanitizedFamilies.flatMap(f => f.plans) } : {}),
+      ...(flatMode ? { plans: sanitizedFamilies.flatMap((f: any) => f.plans || []) } : {}),
     });
   } catch (err: any) {
     res.status(500).json({ ok: false, error: err.message });
@@ -318,6 +353,7 @@ async function handleGetSingleProduct(req: Request, res: Response): Promise<void
     for (const fam of idx.families) {
       const plan = fam.plans.find(p => p.id === productId);
       if (plan) {
+        const cleanFamily = stripFamilySearchMetadata(fam);
         res.json({
           ok: true,
           product: {
@@ -326,18 +362,7 @@ async function handleGetSingleProduct(req: Request, res: Response): Promise<void
             familyKey: fam.familyKey,
             familyName: fam.familyName,
           },
-          family: {
-            familyKey: fam.familyKey,
-            familyName: fam.familyName,
-            iconEmoji: fam.iconEmoji,
-            categoryId: fam.categoryId,
-            categorySlug: fam.categorySlug,
-            categoryName: fam.categoryName,
-            planCount: fam.planCount,
-            minPrice: fam.minPrice,
-            maxPrice: fam.maxPrice,
-            plans: fam.plans,
-          },
+          family: cleanFamily,
         });
         return;
       }
@@ -403,6 +428,8 @@ apiV1Router.get('/search', async (req: Request, res: Response) => {
     const pageSize = Math.min(50, Math.max(1, Number.parseInt(String(req.query.pageSize || '12'), 10) || 12));
 
     const results = await catalogFamilyService.searchFamilies(query, page, pageSize, categoryId);
+    const sanitizedSearchFamilies =
+      page > results.totalPages ? [] : results.families.map(stripFamilySearchMetadata);
     res.json({
       ok: true,
       query: results.query,
@@ -410,7 +437,7 @@ apiV1Router.get('/search', async (req: Request, res: Response) => {
       pageSize,
       total: results.total,
       totalPages: results.totalPages,
-      families: results.families.map(stripFamilySearchMetadata),
+      families: sanitizedSearchFamilies,
     });
   } catch (err: any) {
     res.status(500).json({ ok: false, error: err.message });
@@ -464,7 +491,7 @@ apiV1Router.get('/quote', async (req: Request, res: Response) => {
 // AUTHENTICATED ORDER, ORDERS, WALLET & STATS ENDPOINTS
 // =============================================================================
 
-apiV1Router.post('/order', requireV1ApiAuth, async (req: AuthedV1Request, res: Response) => {
+apiV1Router.post('/order', requireV1ApiAuth, requireV1Scope('order'), async (req: AuthedV1Request, res: Response) => {
   try {
     const userId = resolveEffectiveUserId(req);
     if (!userId) {
@@ -485,8 +512,37 @@ apiV1Router.post('/order', requireV1ApiAuth, async (req: AuthedV1Request, res: R
     }
 
     if (customerEmail !== undefined && customerEmail !== null && customerEmail !== '') {
-      if (typeof customerEmail !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail.trim())) {
+      if (
+        typeof customerEmail !== 'string' ||
+        customerEmail.trim().length > 254 ||
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail.trim())
+      ) {
         res.status(400).json({ ok: false, error: 'Invalid customerEmail format.' });
+        return;
+      }
+    }
+
+    let cleanIdempotencyKey: string | undefined;
+    if (idempotencyKey !== undefined && idempotencyKey !== null && idempotencyKey !== '') {
+      if (typeof idempotencyKey !== 'string' || idempotencyKey.trim().length > 128) {
+        res.status(400).json({ ok: false, error: 'idempotencyKey must be a string of 128 characters or fewer.' });
+        return;
+      }
+      cleanIdempotencyKey = idempotencyKey.trim();
+    }
+
+    let cleanExpectedPrice: string | undefined;
+    if (expectedUnitPrice !== undefined && expectedUnitPrice !== null && expectedUnitPrice !== '') {
+      const priceStr = String(expectedUnitPrice).trim();
+      try {
+        const parsed = new Decimal(priceStr);
+        if (!parsed.isFinite() || parsed.lessThanOrEqualTo(0)) {
+          res.status(400).json({ ok: false, error: 'expectedUnitPrice must be a positive number.' });
+          return;
+        }
+        cleanExpectedPrice = parsed.toFixed(4);
+      } catch {
+        res.status(400).json({ ok: false, error: 'Invalid expectedUnitPrice format.' });
         return;
       }
     }
@@ -497,11 +553,8 @@ apiV1Router.post('/order', requireV1ApiAuth, async (req: AuthedV1Request, res: R
       quantity: cleanQty,
       customerEmail: typeof customerEmail === 'string' && customerEmail.trim() ? customerEmail.trim() : undefined,
       idempotencyKey:
-        typeof idempotencyKey === 'string' && idempotencyKey.trim()
-          ? idempotencyKey.trim()
-          : `API_V1_${userId}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-      expectedUnitPrice:
-        typeof expectedUnitPrice === 'string' && expectedUnitPrice.trim() ? expectedUnitPrice.trim() : undefined,
+        cleanIdempotencyKey || `API_V1_${userId}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+      expectedUnitPrice: cleanExpectedPrice,
     });
 
     if (result.success && req.v1Auth?.clientId && result.orderId) {
@@ -515,14 +568,29 @@ apiV1Router.post('/order', requireV1ApiAuth, async (req: AuthedV1Request, res: R
     res.status(result.success ? 200 : 400).json({
       ok: result.success,
       order: {
+        id: result.orderId,
         orderId: result.orderId,
         status: result.status,
+        totalCharged: result.totalCharged,
+        currency: 'USDT',
         deliveredItems: result.deliveredItems,
         message: result.message,
       },
     });
   } catch (err: any) {
     const msg = String(err?.message || 'Order execution failed');
+    if (/idempotency key belongs to another/i.test(msg)) {
+      res.status(409).json({ ok: false, error: msg });
+      return;
+    }
+    if (/access denied|forbidden/i.test(msg)) {
+      res.status(403).json({ ok: false, error: msg });
+      return;
+    }
+    if (/product not found/i.test(msg)) {
+      res.status(404).json({ ok: false, error: msg });
+      return;
+    }
     const isClientErr = /insufficient|not found|required|invalid|stock|unavailable|price/i.test(msg);
     res.status(isClientErr ? 400 : 500).json({ ok: false, error: msg });
   }
@@ -593,10 +661,10 @@ async function handleGetSingleOrder(req: AuthedV1Request, res: Response): Promis
   }
 }
 
-apiV1Router.get('/order', requireV1ApiAuth, handleGetSingleOrder);
-apiV1Router.get('/order/:id', requireV1ApiAuth, handleGetSingleOrder);
+apiV1Router.get('/order', requireV1ApiAuth, requireV1Scope('read', 'order'), handleGetSingleOrder);
+apiV1Router.get('/order/:id', requireV1ApiAuth, requireV1Scope('read', 'order'), handleGetSingleOrder);
 
-apiV1Router.get('/orders', requireV1ApiAuth, async (req: AuthedV1Request, res: Response) => {
+apiV1Router.get('/orders', requireV1ApiAuth, requireV1Scope('read', 'order'), async (req: AuthedV1Request, res: Response) => {
   try {
     const userId = resolveEffectiveUserId(req);
     if (!userId) {
@@ -627,7 +695,7 @@ apiV1Router.get('/orders', requireV1ApiAuth, async (req: AuthedV1Request, res: R
   }
 });
 
-apiV1Router.get('/wallet', requireV1ApiAuth, async (req: AuthedV1Request, res: Response) => {
+apiV1Router.get('/wallet', requireV1ApiAuth, requireV1Scope('wallet'), async (req: AuthedV1Request, res: Response) => {
   try {
     const userId = resolveEffectiveUserId(req);
     if (!userId) {
@@ -663,7 +731,7 @@ apiV1Router.get('/wallet', requireV1ApiAuth, async (req: AuthedV1Request, res: R
   }
 });
 
-apiV1Router.get('/stats', requireV1ApiAuth, async (req: AuthedV1Request, res: Response) => {
+apiV1Router.get('/stats', requireV1ApiAuth, requireV1Scope('stats'), async (req: AuthedV1Request, res: Response) => {
   try {
     const userId = resolveEffectiveUserId(req);
     const [categories, famCounts] = await Promise.all([
@@ -718,4 +786,13 @@ apiV1Router.get('/stats', requireV1ApiAuth, async (req: AuthedV1Request, res: Re
   } catch (err: any) {
     res.status(500).json({ ok: false, error: err.message });
   }
+});
+
+// Ensure malformed JSON request bodies return clean JSON errors instead of Express HTML errors
+apiV1Router.use((err: any, _req: Request, res: Response, next: NextFunction) => {
+  if (err && (err.type === 'entity.parse.failed' || (err instanceof SyntaxError && (err as any).status === 400))) {
+    res.status(400).json({ ok: false, error: 'Malformed JSON request body.' });
+    return;
+  }
+  next(err);
 });

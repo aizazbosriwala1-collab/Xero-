@@ -8,7 +8,7 @@ info:
     with zero direct supplier coupling.
   contact:
     name: MASTER XERO Platform Engineering
-    url: https://developers.masterxero.com
+    url: https://masterxero-production.up.railway.app/docs
 servers:
   - url: https://masterxero-production.up.railway.app
     description: Railway Production Gateway (Default)
@@ -130,6 +130,7 @@ components:
         - categoryId
         - categoryName
         - sellingPrice
+        - currency
         - stock
         - isUnlimited
         - requiresEmail
@@ -332,7 +333,7 @@ components:
           example: "2.50"
         userId:
           type: string
-          description: Used only when authenticating with MASTER_XERO_API_KEY
+          description: Used only when authenticating with MASTER_XERO_API_KEY (can also be sent via X-User-Id header)
           example: "911252228"
     OrderRecordDTO:
       type: object
@@ -377,7 +378,7 @@ components:
           example: buyer@example.com
         status:
           type: string
-          enum: [PENDING, PROCESSING, COMPLETED, FAILED, REFUNDED]
+          enum: [PENDING, PROCESSING, PENDING_INVITE, COMPLETED, FAILED, REFUNDED, UNCERTAIN]
           example: COMPLETED
         deliveredItems:
           type: array
@@ -609,8 +610,8 @@ paths:
       parameters:
         - name: q
           in: query
-          required: true
-          description: Search query (max 120 characters)
+          required: false
+          description: Search query (max 120 characters; also supports query/keyword/search aliases)
           schema:
             type: string
           example: muse
@@ -737,14 +738,24 @@ paths:
                     example: true
                   order:
                     type: object
-                    required: [orderId, status, deliveredItems, message]
+                    required: [id, orderId, status, deliveredItems, message]
                     properties:
+                      id:
+                        type: string
+                        example: ord_1764648000_ab12c
                       orderId:
                         type: string
                         example: ord_1764648000_ab12c
                       status:
                         type: string
+                        enum: [PENDING, PROCESSING, PENDING_INVITE, COMPLETED, FAILED, REFUNDED, UNCERTAIN]
                         example: COMPLETED
+                      totalCharged:
+                        type: string
+                        example: "2.50"
+                      currency:
+                        type: string
+                        example: USDT
                       deliveredItems:
                         type: array
                         items:
@@ -765,12 +776,30 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden (missing required order scope permission)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Conflict (supplied idempotencyKey belongs to another customer)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '429':
           description: Partner API rate limit exceeded
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/RateLimitErrorResponse'
+        '503':
+          description: Authentication not configured in production
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/v1/order/{id}:
     get:
       tags: [Orders]

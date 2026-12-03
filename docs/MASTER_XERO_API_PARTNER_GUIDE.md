@@ -49,7 +49,7 @@ Send your key via `X-API-Key` (recommended) or `Authorization: Bearer`:
 
 ```http
 GET /api/v1/wallet HTTP/1.1
-Host: your-master-xero-domain.com
+Host: masterxero-production.up.railway.app
 X-API-Key: mx_live_8f4a9c2e1b7d6043a5e9c1d2f8b407e1
 Accept: application/json
 ```
@@ -87,24 +87,24 @@ Partners can inspect their live metrics at any time:
 ### Step 1: Check Wallet Balance & Partner Stats
 ```bash
 curl -s -H "X-API-Key: mx_live_xxxxx" \
-  https://your-domain.com/api/v1/stats
+  https://masterxero-production.up.railway.app/api/v1/stats
 ```
 
 ### Step 2: Browse Product Families or Search
 ```bash
 curl -s -H "X-API-Key: mx_live_xxxxx" \
-  "https://your-domain.com/api/v1/search?q=Muse"
+  "https://masterxero-production.up.railway.app/api/v1/search?q=Muse"
 ```
 
 ### Step 3: Request a Live Quote
 ```bash
 curl -s -H "X-API-Key: mx_live_xxxxx" \
-  "https://your-domain.com/api/v1/quote?productId=sp_muse_1b&quantity=1"
+  "https://masterxero-production.up.railway.app/api/v1/quote?productId=sp_muse_1b&quantity=1"
 ```
 
 ### Step 4: Place Order (with Idempotency & Price Lock)
 ```bash
-curl -s -X POST https://your-domain.com/api/v1/order \
+curl -s -X POST https://masterxero-production.up.railway.app/api/v1/order \
   -H "Content-Type: application/json" \
   -H "X-API-Key: mx_live_xxxxx" \
   -d '{
@@ -120,5 +120,5 @@ If `status` is `PENDING` / `PROCESSING` (for async supplier deliveries), poll `G
 
 ```bash
 curl -s -H "X-API-Key: mx_live_xxxxx" \
-  https://your-domain.com/api/v1/order/ord_1764648000_ab12c
+  https://masterxero-production.up.railway.app/api/v1/order/ord_1764648000_ab12c
 ```

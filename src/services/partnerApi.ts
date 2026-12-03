@@ -366,6 +366,14 @@ export class PartnerApiService {
     const minuteBucket = Math.floor(nowMs / 60_000);
     const resetEpochSeconds = (minuteBucket + 1) * 60;
 
+    if (this.rateBuckets.size > 500) {
+      for (const [key, bucket] of this.rateBuckets.entries()) {
+        if (bucket.minuteBucket < minuteBucket) {
+          this.rateBuckets.delete(key);
+        }
+      }
+    }
+
     const curr = this.rateBuckets.get(clientId);
     let count = 1;
     if (curr && curr.minuteBucket === minuteBucket) {
